@@ -221,7 +221,7 @@ let toastT; function toast(msg){const t=$('#toast');t.textContent=msg;t.classLis
 const FREQ={Mensile:1,Bimestrale:2,Trimestrale:3,Semestrale:6,Annuale:12};
 
 /* ============ state ============ */
-const S={settings:{cycleDay:20,alarm:.9},cats:[],catMap:{},rules:{desc:[],bank:[]},rec:{},plan:{},txDocs:{},wishes:{},ready:{},tab:'oggi',month:curMonth(),movFilter:'tutti'};
+const S={pots:{items:{},conto:null},settings:{cycleDay:20,alarm:.9},cats:[],catMap:{},rules:{desc:[],bank:[]},rec:{},plan:{},txDocs:{},wishes:{},ready:{},tab:'oggi',month:curMonth(),movFilter:'tutti'};
 let db=null;
 const loaded=()=>['settings','cats','rules','rec','plan','tx','wish'].every(k=>S.ready[k]);
 
@@ -291,7 +291,7 @@ function calc(k){
   const projCats=S.cats.filter(c=>c.tipo==='Progetto').map(c=>c.n);
   const projSpent=projCats.reduce((a,c)=>a-sum(c),0);
   // desideri
-  const wish=Object.entries(S.wishes).map(([id,w])=>({id,...w})).filter(w=>w.m===k&&w.on&&!w.done&&!w.x);
+  const wish=Object.entries(S.wishes).map(([id,w])=>({id,...w})).filter(w=>w.m===k&&w.on&&!w.done&&!w.x&&!w.pot);
   const wishSum=wish.reduce((a,w)=>a+Number(w.amt||0),0);
   const spendibile=entrate-fixEff-savEff-varSpent-wishSum;
   const uncls=tx.filter(t=>t.cat==='DA CLASSIFICARE').length;
@@ -342,6 +342,20 @@ function checkInfo(){ // controllo estratto conto
   const prevMiss=planned(addM(k,-1)).filter(x=>x.status==='miss'&&x.tipo==='Uscita');
   return {last,daysSince,lastTxDate:lastTx?lastTx.d:null,miss,prevMiss};
 }
+/* ---------- accantonamenti (salvadanai Intesa) e saldo del conto ---------- */
+const isPotTx=t=>/salvadanaio|accantonament/i.test(t.desc||'');
+function potList(){return Object.entries(S.pots.items||{}).filter(([,p])=>p&&!p.x).map(([id,p])=>({id,...p})).sort((a,b)=>(a.order||0)-(b.order||0)||a.name.localeCompare(b.name))}
+function potBalance(id){const p=(S.pots.items||{})[id];if(!p) return 0;let b=Number(p.bal||0);for(const t of allTx()){if(t.pot===id&&t.d>(p.asOf||'')) b-=t.amt}return r2(b)}
+function potCommitted(id){return Object.values(S.wishes).filter(w=>w&&!w.x&&!w.done&&w.pot===id).reduce((a,w)=>a+Number(w.amt||0),0)}
+function contoBalance(){const c=S.pots.conto;if(!c||c.bal==null) return null;let b=Number(c.bal);for(const t of allTx()){if(t.src!=='manuale'&&t.d>(c.asOf||'')) b+=t.amt}return r2(b)}
+function unassignedPotTx(){const since=potList().reduce((a,p)=>!a||(p.asOf||'')<a?p.asOf:a,null);if(!since) return [];return allTx().filter(t=>isPotTx(t)&&!t.pot&&t.d>since)}
+function suggestPot(t){ // stesso importo già assegnato in passato → stesso salvadanaio; poi quello legato alla categoria
+  const pots=potList();if(!pots.length) return '';
+  const same=allTx().find(x=>x.pot&&Math.abs(Math.abs(x.amt)-Math.abs(t.amt))<0.01&&Math.sign(x.amt)===Math.sign(t.amt)&&S.pots.items[x.pot]&&!S.pots.items[x.pot].x);if(same) return same.pot;
+  const byCat=pots.find(p=>p.cat&&p.cat===t.cat);if(byCat) return byCat.id;
+  return (pots.find(p=>p.emergency)||pots[0]).id;
+}
+function potOptions(sel){return `<option value="">— nessuno —</option>`+potList().map(p=>`<option value="${esc(p.id)}"${p.id===sel?' selected':''}>${esc(p.name)}</option>`).join('')}
 function avgDailyVar(k){ // media delle variabili negli ultimi 3 mesi chiusi
   let tot=0,n=0;for(let i=1;i<=3;i++){const c=calc(addM(k,-i));if(c.tx.length){const [y,m]=c.k.split('-').map(Number);tot+=c.varSpent/new Date(y,m,0).getDate();n++}}
   return n?tot/n:0;
@@ -399,6 +413,15 @@ function renderOggi(v){
     <div class="tile"><span>Variabili spese</span><b>${E0(c.varSpent)}</b><i>${c.varBudget?'budget '+E0(c.varBudget):'nessun budget impostato'}</i></div>
     <div class="tile"><span>Risparmi</span><b>${E0(c.savDone)}</b><i>${c.savTodo>0?'mancano '+E0(c.savTodo):'piano '+E0(c.savPlan)}</i></div>
   </div>`;
+  if(isCur){const pots=potList();const cb=contoBalance();
+    h+=`<div class="sec"><h2>Sul conto e accantonamenti</h2><button class="act" id="btnPots">${pots.length||cb!=null?'Gestisci':'Imposta'}</button></div><div class="card">`;
+    if(!pots.length&&cb==null) h+=`<div class="empty"><b>Aggiungi i tuoi salvadanai Intesa</b>Scrivi i saldi che vedi nell'app della banca: da lì in poi li aggiorno io con i movimenti.</div>`;
+    if(cb!=null){const free=cb-c.fixRem-Math.max(c.savTodo,0);h+=`<div class="row"><span class="dot" style="--k:var(--ink)"></span><span class="t"><b>Conto corrente</b><s>tolte fisse e risparmi ancora da fare: ${E0(free)}</s></span><span class="v">${E(cb)}</span></div>`}
+    for(const pt of pots){const b=potBalance(pt.id),imp=potCommitted(pt.id);const pct=pt.target?Math.min(b/pt.target,1)*100:null;
+      h+=`<button class="row" data-pot="${esc(pt.id)}" style="display:block"><div style="display:flex;gap:12px;align-items:center"><span class="dot" style="--k:${pt.emergency?'var(--bad)':'var(--sav)'}"></span><span class="t"><b>${esc(pt.name)}</b><s>${pt.emergency?'emergenza · ':''}${imp?'impegnati '+E0(imp)+' · ':''}${pt.target?'obiettivo '+E0(pt.target):'agg. '+esc(dayLabel(pt.asOf||todayISO()))}</s></span><span class="v">${E(b)}</span></div>${pct!=null?`<div class="bar" style="--k:var(--sav)"><i style="width:${pct.toFixed(1)}%"></i></div>`:''}</button>`}
+    if(pots.length>1) h+=`<div class="row"><span class="t"><b>Totale accantonato</b></span><span class="v">${E(pots.reduce((a,pt)=>a+potBalance(pt.id),0))}</span></div>`;
+    const ua=unassignedPotTx();if(ua.length) h+=`<button class="row" data-go="mov-pot"><span class="chip warn">${ua.length}</span><span class="t"><b>Movimenti dei salvadanai da assegnare</b><s>Dimmi da quale salvadanaio vengono, così i saldi restano giusti</s></span><span aria-hidden="true">›</span></button>`;
+    h+=`</div>`;}
   if(c.uncls) h+=`<button class="card row" style="margin-top:12px" data-go="mov-da"><span class="chip warn">${c.uncls}</span><span class="t"><b>Movimenti da classificare</b><s>Finché non hanno una categoria contano tra le variabili</s></span><span aria-hidden="true">›</span></button>`;
   // controllo estratto conto
   if(isCur){const ci=checkInfo();const stale=ci.daysSince==null||ci.daysSince>=7;
@@ -442,12 +465,12 @@ function cleanDesc(s){return String(s||'').replace(/^(Pagamento (Effettuato )?Su
 
 /* ============ MOVIMENTI ============ */
 function renderMov(v){
-  const all=allTx().filter(t=>t.m===S.month);
   const f=S.movFilter;
-  const list=all.filter(t=>f==='tutti'||(f==='da'&&t.cat==='DA CLASSIFICARE')||(f==='usc'&&t.amt<0&&catInfo(t.cat).tipo==='Uscita')||(f==='ent'&&catInfo(t.cat).tipo==='Entrata')||(f==='sav'&&['Risparmio','Giroconto','Progetto'].includes(catInfo(t.cat).tipo)));
+  const all=f==='pot'?unassignedPotTx():allTx().filter(t=>t.m===S.month);
+  const list=all.filter(t=>f==='tutti'||(f==='da'&&t.cat==='DA CLASSIFICARE')||(f==='usc'&&t.amt<0&&catInfo(t.cat).tipo==='Uscita')||(f==='ent'&&catInfo(t.cat).tipo==='Entrata')||(f==='sav'&&['Risparmio','Giroconto','Progetto'].includes(catInfo(t.cat).tipo))||(f==='pot'&&isPotTx(t)&&!t.pot));
   const nDa=all.filter(t=>t.cat==='DA CLASSIFICARE').length;
   let h=`<div class="btns" style="margin:16px 0 12px"><button class="btn primary" id="btnImport"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M8 11l4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>Importa estratto Intesa</button><button class="btn sm" id="btnAddTx">+ A mano</button></div>
-  <div class="filters" role="tablist">${[['tutti','Tutti'],['da',`Da classificare${nDa?' ('+nDa+')':''}`],['usc','Uscite'],['ent','Entrate'],['sav','Risparmi e giri']].map(([k,l])=>`<button data-filter="${k}" class="${f===k?'on':''}">${esc(l)}</button>`).join('')}</div>`;
+  <div class="filters" role="tablist">${[['tutti','Tutti'],['da',`Da classificare${nDa?' ('+nDa+')':''}`],['usc','Uscite'],['ent','Entrate'],['sav','Risparmi e giri']].concat(unassignedPotTx().length?[['pot',`Salvadanai da assegnare (${unassignedPotTx().length})`]]:[]).map(([k,l])=>`<button data-filter="${k}" class="${f===k?'on':''}">${esc(l)}</button>`).join('')}</div>`;
   if(!list.length) h+=`<div class="card"><div class="empty"><b>Nessun movimento</b>${f==='da'?'Tutto classificato.':'Importa il file "Lista operazioni" scaricato dall\'app Intesa.'}</div></div>`;
   let lastD=null,buf='';
   for(const t of list){if(t.d!==lastD){if(buf) h+=`<div class="card">${buf}</div>`;buf='';h+=`<div class="daylbl">${esc(dayLabel(t.d))}</div>`;lastD=t.d}buf+=txRow(t)}
@@ -466,6 +489,7 @@ function openTx(doc,id){
       <label style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="txRule" checked style="width:20px;height:20px;accent-color:var(--accent)"><span style="font-size:14px;color:var(--ink2)">Ricorda: i movimenti che contengono questa parola vanno sempre qui</span></label>
       <input type="text" id="txKw" value="${esc(kw)}" style="margin-top:8px" aria-label="Parola da ricordare">
     </div>
+    ${isPotTx(t)&&potList().length?`<label class="f"><span>${t.amt<0?'Versato nel salvadanaio':'Preso dal salvadanaio'}</span><select id="txPot">${potOptions(t.pot||'')}</select></label>`:''}
     <label class="f"><span>Nota</span><input type="text" id="txNote" value="${esc(t.note||'')}" placeholder="facoltativa"></label>
     <div class="btns"><button class="btn primary" id="txSave">Salva</button></div>
     <details style="margin-top:14px"><summary class="hint" style="cursor:pointer">Dividi o elimina</summary>
@@ -476,7 +500,7 @@ function openTx(doc,id){
   $('#txCat').onchange=e=>{$('#txLearn').hidden=e.target.value===t.cat};$('#txRule').onchange=e=>{$('#txKw').disabled=!e.target.checked};
   $('#txSave').onclick=async()=>{
     const cat=$('#txCat').value, note=$('#txNote').value.trim();
-    const patch={[id]:{cat,note}};
+    const patch={[id]:{cat,note}};const ps=$('#txPot');if(ps){patch[id].pot=ps.value||null;const pp=(S.pots.items||{})[ps.value];if(pp&&pp.cat&&cat===t.cat) patch[id].cat=pp.cat}
     let applied=0;
     if(cat!==t.cat&&$('#txRule').checked) applied=await learnRule($('#txKw').value,cat,id);
     closeSheet(); guard(writeTx(doc,patch),applied?`Salvato e ricordato · sistemati altri ${applied} movimenti`:(cat!==t.cat&&$('#txRule').checked?'Salvato e ricordato':'Salvato'));
@@ -576,20 +600,21 @@ function previewImport(res){
   // include deleted ones too, so an eliminated row doesn't come back
   for(const data of Object.values(S.txDocs)) for(const t of Object.values((data&&data.items)||{})){if(t&&t.x&&t.h) known.add(t.h)}
   const fresh=[],dup=[];
-  for(const r of res.rows){const h=hashOf(r.d,r.amt,r.desc);if(known.has(h)){dup.push(r);continue}known.add(h);fresh.push(Object.assign(r,{h,cat:suggestRule(r),keep:true}))}
+  for(const r of res.rows){const h=hashOf(r.d,r.amt,r.desc);if(known.has(h)){dup.push(r);continue}known.add(h);const o=Object.assign(r,{h,cat:suggestRule(r),keep:true});if(isPotTx(o)&&potList().length){o.pot=suggestPot(o);const pp=S.pots.items[o.pot];if(pp&&pp.cat) o.cat=pp.cat}fresh.push(o)}
   fresh.sort((a,b)=>a.d<b.d?1:-1);
   const learned={};
   const draw=()=>{
     const nDa=fresh.filter(r=>r.keep&&r.cat==='DA CLASSIFICARE').length;
     $('#sheetBody').innerHTML=`<p class="hint" style="margin-bottom:12px"><b style="color:var(--ink)">${fresh.length} nuovi</b> · ${dup.length} già presenti (saltati)${nDa?` · <span style="color:var(--warn)">${nDa} da classificare</span>`:''}. Controlla le categorie proposte dalle tue regole, poi conferma.</p>
-      ${fresh.length?`<div class="card">${fresh.map((r,i)=>`<div class="imp"><input type="checkbox" data-keep="${i}" ${r.keep?'checked':''} aria-label="Importa"><span class="d">${esc(cleanDesc(r.desc))}<br><span style="color:var(--ink3);font-size:12px">${esc(r.d.split('-').reverse().join('/'))}${r.pending?' · non ancora contabilizzato':''}</span></span><span class="num" style="${r.amt>0?'color:var(--good)':''}">${r.amt>0?'+':''}${E(r.amt)}</span><select data-cat="${i}">${catOptions(r.cat)}</select>${r.manual&&r.kw&&!GENERIC.test(r.kw)?`<span class="hint" style="grid-column:2 / span 2">Ricordo «${esc(r.kw)}» → ${esc(r.cat)}</span>`:r.auto?'<span class="hint" style="grid-column:2 / span 2">Sistemato come il movimento simile</span>':''}</div>`).join('')}</div>
+      ${fresh.length?`<div class="card">${fresh.map((r,i)=>`<div class="imp"><input type="checkbox" data-keep="${i}" ${r.keep?'checked':''} aria-label="Importa"><span class="d">${esc(cleanDesc(r.desc))}<br><span style="color:var(--ink3);font-size:12px">${esc(r.d.split('-').reverse().join('/'))}${r.pending?' · non ancora contabilizzato':''}</span></span><span class="num" style="${r.amt>0?'color:var(--good)':''}">${r.amt>0?'+':''}${E(r.amt)}</span><select data-cat="${i}">${catOptions(r.cat)}</select>${r.pot!==undefined?`<select data-pot-sel="${i}" style="grid-column:2 / span 2" aria-label="Salvadanaio">${potOptions(r.pot)}</select>`:''}${r.manual&&r.kw&&!GENERIC.test(r.kw)?`<span class="hint" style="grid-column:2 / span 2">Ricordo «${esc(r.kw)}» → ${esc(r.cat)}</span>`:r.auto?'<span class="hint" style="grid-column:2 / span 2">Sistemato come il movimento simile</span>':''}</div>`).join('')}</div>
       <div class="btns" style="position:sticky;bottom:-20px;background:var(--bg);padding:12px 0"><button class="btn primary" id="impGo">Importa ${fresh.filter(r=>r.keep).length} movimenti</button></div>`:'<div class="card"><div class="empty"><b>Niente di nuovo</b>Tutti i movimenti del file sono già nell\'app.</div></div>'}`;
     $$('[data-keep]').forEach(el=>el.onchange=()=>{fresh[+el.dataset.keep].keep=el.checked;draw()});
+    $$('[data-pot-sel]').forEach(el=>el.onchange=()=>{const r=fresh[+el.dataset.potSel];r.pot=el.value;const pp=S.pots.items[r.pot];if(pp&&pp.cat) r.cat=pp.cat;draw()});
     $$('[data-cat]').forEach(el=>el.onchange=()=>{const r=fresh[+el.dataset.cat];r.cat=el.value;r.kw=defaultKeyword(r.desc,r.det);learned[norm(r.kw)]={k:r.kw,c:r.cat};
       for(const o of fresh){if(o!==r&&!o.manual&&r.kw&&keyHit(o.desc+' '+(o.det||''),r.kw)){o.cat=r.cat;o.auto=true}}r.manual=true;draw()});
     const go=$('#impGo'); if(go) go.onclick=async()=>{
       go.disabled=true;go.textContent='Importo…';
-      const byDoc={};for(const r of fresh.filter(r=>r.keep)){const id=uid()+Math.random().toString(36).slice(2,4);(byDoc[r.d.slice(0,7)]=byDoc[r.d.slice(0,7)]||{})[id]={d:r.d,desc:r.desc,det:r.det.slice(0,140),amt:r.amt,acct:r.acct,bank:r.bank,cat:r.cat,note:'',h:r.h,src:'intesa'}}
+      const byDoc={};for(const r of fresh.filter(r=>r.keep)){const id=uid()+Math.random().toString(36).slice(2,4);(byDoc[r.d.slice(0,7)]=byDoc[r.d.slice(0,7)]||{})[id]={d:r.d,desc:r.desc,det:r.det.slice(0,140),amt:r.amt,acct:r.acct,bank:r.bank,cat:r.cat,note:'',h:r.h,src:'intesa',...(r.pot?{pot:r.pot}:{})}}
       try{for(const [doc,items] of Object.entries(byDoc)) await writeTx(doc,items);
         const rules=Object.values(learned).filter(x=>x.k&&x.k.length>=3&&!GENERIC.test(x.k));
         if(rules.length){const keys=new Set(rules.map(x=>norm(x.k)));await db.doc('cfg/rules').update({desc:rules.map(x=>({k:x.k,c:x.c,l:true})).concat(S.rules.desc.filter(r=>!keys.has(norm(r.k))))})}
@@ -636,6 +661,9 @@ function drawVerdict(){
   else {cls='good';title='Ci sta';msg=`Ti resterebbero ${E0(after)}, cioè ${E0(margin)} in più di quanto spendi di solito fino a fine mese.`}
   let alt='';
   if(cls!=='good'){const n=addM(k,1);const cn=calc(n);const dn=avgDailyVar(n)*(cn.daysLeft||30);const an=cn.spendibile-amt-Math.max(dn-cn.varSpent,0);if(an>=0) alt=`<p>A ${esc(mName(n))} ci starebbe${cn.salaryKnown?'':' (con lo stipendio stimato)'}.</p>`}
+  const potsAv=potList().map(pt=>({...pt,av:potBalance(pt.id)-potCommitted(pt.id)})).filter(pt=>pt.av>0).sort((a,b)=>(a.emergency-b.emergency)||(b.av-a.av));
+  let potHtml='';
+  if(cls!=='good'&&potsAv.length){potHtml=`<div class="card" style="padding:12px 14px;margin-top:10px"><b style="font-size:14px">Puoi prenderli da un salvadanaio</b>${potsAv.map(pt=>`<div class="kv" style="align-items:center"><span>${esc(pt.name)} · ${E0(pt.av)}${pt.av<amt?' (copre '+E0(pt.av)+')':''}${pt.emergency?' <span class="chip bad">solo se urgente</span>':''}</span><button class="btn sm" data-from-pot="${esc(pt.id)}">Usa questo</button></div>`).join('')}<p class="hint" style="margin-top:6px">La metto in programma senza toglierla dallo spendibile del mese e la segno come impegnata sul salvadanaio. Poi spostala davvero nell'app Intesa: all'import ti chiedo da quale salvadanaio è venuta.</p></div>`}
   out.innerHTML=`<div class="verdict ${cls}"><h3>${title}</h3><p>${msg}</p>${catLeft!=null?`<p>Budget ${esc(wishDraft.cat)}: restano ${E0(catLeft)}${catLeft-amt<0?`, lo superi di ${E0(amt-catLeft)}`:''}.</p>`:''}${alt}</div>
   <div class="card" style="padding:12px 14px;margin-top:10px">
     <div class="kv"><span>Spendibile ora in ${esc(mName(k))}</span><b>${E(c.spendibile)}</b></div>
@@ -643,6 +671,7 @@ function drawVerdict(){
     <div class="kv tot"><span>Resterebbero</span><b>${E(after)}</b></div>
     <div class="kv"><span>Spesa variabile tipica fino a fine mese</span><b>${E(expected)}</b></div>
   </div>
+  ${potHtml}
   <div class="btns" style="margin-top:12px"><button class="btn primary" id="wSave">Metti in programma</button></div>
   <p class="hint" style="margin-top:8px">In programma vuol dire che la tolgo già dallo spendibile del mese, finché non la segni come comprata o la togli.</p>`;
   $('#wSave').onclick=()=>{
@@ -650,12 +679,15 @@ function drawVerdict(){
     wishDraft={amt:'',name:'',cat:wishDraft.cat,m:k};
     guard(db.doc('wish/'+id).set(w),'Messa in programma');
   };
+  $$('[data-from-pot]',out).forEach(b=>b.onclick=()=>{const id=uid();const pt=S.pots.items[b.dataset.fromPot];
+    const w={name:wishDraft.name.trim()||'Spesa in programma',amt:r2(amt),cat:wishDraft.cat,m:k,on:true,done:false,ts:Date.now(),pot:b.dataset.fromPot};
+    wishDraft={amt:'',name:'',cat:wishDraft.cat,m:k};guard(db.doc('wish/'+id).set(w),`In programma, presa da ${pt?pt.name:'salvadanaio'}`)});
 }
 function drawWishes(){
   const el=$('#wList'); if(!el) return;
   const ws=Object.entries(S.wishes).map(([id,w])=>({id,...w})).filter(w=>!w.x&&!w.done).sort((a,b)=>a.m<b.m?-1:a.m>b.m?1:(a.ts||0)-(b.ts||0));
   if(!ws.length){el.innerHTML='<div class="empty"><b>Niente in programma</b>Le spese che metti in programma restano qui e calano lo spendibile del loro mese.</div>';return}
-  el.innerHTML=ws.map(w=>`<div class="row"><span class="dot" style="--k:var(--wish)"></span><span class="t"><b>${esc(w.name)}</b><s>${esc(mLabel(w.m))} · ${esc(w.cat)}</s></span><span class="v">${E0(w.amt)}</span><button class="btn sm" data-wdone="${esc(w.id)}" title="Segna come comprata">Comprata</button><button class="icon-btn" data-wdel="${esc(w.id)}" aria-label="Togli"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg></button></div>`).join('');
+  el.innerHTML=ws.map(w=>`<div class="row"><span class="dot" style="--k:var(--wish)"></span><span class="t"><b>${esc(w.name)}</b><s>${esc(mLabel(w.m))} · ${esc(w.cat)}${w.pot&&S.pots.items[w.pot]?' · da '+esc(S.pots.items[w.pot].name):''}</s></span><span class="v">${E0(w.amt)}</span><button class="btn sm" data-wdone="${esc(w.id)}" title="Segna come comprata">Comprata</button><button class="icon-btn" data-wdel="${esc(w.id)}" aria-label="Togli"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg></button></div>`).join('');
   $$('[data-wdone]',el).forEach(b=>b.onclick=()=>guard(db.doc('wish/'+b.dataset.wdone).update({done:true}),'Segnata come comprata: quando importi l\'estratto conto la ritrovi tra i movimenti'));
   $$('[data-wdel]',el).forEach(b=>b.onclick=()=>guard(db.doc('wish/'+b.dataset.wdel).update({x:true}),'Tolta'));
 }
@@ -827,6 +859,56 @@ async function exportXlsx(){
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)
 }
 
+/* ============ ACCANTONAMENTI ============ */
+function openPots(){
+  const pots=potList();const cb=S.pots.conto;
+  openSheet('Conto e accantonamenti',`<p class="hint" style="margin-bottom:12px">Scrivi i saldi di adesso, uguali all'app Intesa. Da qui in poi li aggiorno con i movimenti che importi: per ogni accantonamento o prelievo dal salvadanaio ti chiedo da quale viene.</p>
+    <label class="f"><span>Saldo del conto corrente</span><input type="number" step="0.01" inputmode="decimal" id="potConto" value="${cb&&cb.bal!=null?esc(contoBalance()):''}" placeholder="es. 1250,30"></label>
+    <div id="potRows">${pots.map(pt=>potEditRow(pt)).join('')}</div>
+    <div class="btns" style="margin:4px 0 14px"><button class="btn sm" id="potAdd">+ Aggiungi salvadanaio</button></div>
+    <div class="btns"><button class="btn primary" id="potSave">Salva saldi</button></div>
+    <p class="hint" style="margin-top:10px">Prima di salvare importa l'estratto conto di oggi, così i movimenti già nel saldo non vengono contati due volte.</p>`);
+  $('#potAdd').onclick=()=>{$('#potRows').insertAdjacentHTML('beforeend',potEditRow({id:'p'+uid(),name:'',bal:'',cat:'Fondo emergenza',emergency:false,target:'',isNew:true}))};
+  $('#potSave').onclick=()=>{
+    const items={};const today=todayISO();let order=0;
+    for(const row of $$('#potRows [data-potrow]')){const id=row.dataset.potrow;const name=$('[data-f=name]',row).value.trim();if(!name) continue;
+      const balStr=$('[data-f=bal]',row).value;const old=(S.pots.items||{})[id];const bal=parseFloat(String(balStr).replace(',','.'));
+      const changed=!old||Math.abs((isNaN(bal)?0:bal)-potBalance(id))>=0.005;
+      items[id]={name,cat:$('[data-f=cat]',row).value,emergency:$('[data-f=em]',row).checked,target:parseFloat($('[data-f=target]',row).value)||null,order:order++};
+      if(changed){items[id].bal=isNaN(bal)?0:r2(bal);items[id].asOf=today}
+      if($('[data-f=del]',row)&&$('[data-f=del]',row).checked) items[id]={x:true};
+    }
+    const patch={items};const cv=parseFloat(String($('#potConto').value).replace(',','.'));
+    if(!isNaN(cv)&&(contoBalance()==null||Math.abs(cv-contoBalance())>=0.005)) patch.conto={bal:r2(cv),asOf:today};
+    // categorie risparmio mancanti
+    const newCats=Object.values(items).filter(x=>x.cat&&!S.catMap[x.cat]).map(x=>({n:x.cat,macro:'Risparmi',tipo:'Risparmio',nat:'Variabile'}));
+    if(newCats.length) db.doc('cfg/cats').update({list:S.cats.concat(newCats)});
+    closeSheet();guard(db.doc('cfg/pots').update(patch),'Saldi salvati');
+  };
+}
+function potEditRow(pt){
+  const savCats=S.cats.filter(c=>c.tipo==='Risparmio').map(c=>c.n);
+  return `<div class="card" data-potrow="${esc(pt.id)}" style="padding:12px 14px;margin-bottom:10px">
+    <div class="grid2"><label class="f"><span>Nome</span><input type="text" data-f="name" value="${esc(pt.name)}" placeholder="es. Fondo emergenza"></label>
+    <label class="f"><span>Saldo di oggi</span><input type="number" step="0.01" inputmode="decimal" data-f="bal" value="${pt.isNew?'':esc(potBalance(pt.id))}"></label></div>
+    <div class="grid2"><label class="f"><span>Categoria nel budget</span><select data-f="cat">${savCats.map(c=>`<option${c===pt.cat?' selected':''}>${esc(c)}</option>`).join('')}</select></label>
+    <label class="f"><span>Obiettivo (facoltativo)</span><input type="number" step="1" data-f="target" value="${esc(pt.target||'')}"></label></div>
+    <label style="display:flex;gap:10px;align-items:center;font-size:14px;color:var(--ink2)"><input type="checkbox" data-f="em" ${pt.emergency?'checked':''} style="width:20px;height:20px;accent-color:var(--accent)">Fondo di emergenza (lo propongo per ultimo)</label>
+    ${pt.isNew?'':`<label style="display:flex;gap:10px;align-items:center;font-size:13px;color:var(--bad);margin-top:8px"><input type="checkbox" data-f="del" style="width:18px;height:18px">Elimina questo salvadanaio</label>`}
+  </div>`;
+}
+function openPot(id){
+  const pt=(S.pots.items||{})[id];if(!pt) return;const b=potBalance(id);
+  const hist=allTx().filter(t=>t.pot===id&&t.d>(pt.asOf||''));
+  const ws=Object.entries(S.wishes).filter(([,w])=>w&&!w.x&&!w.done&&w.pot===id);
+  openSheet(pt.name,`<div class="hero" style="padding:4px 0 12px"><div class="big num" style="font-size:40px">${E(b)}</div><div class="sub">saldo partenza ${E(pt.bal||0)} il ${esc(dayLabel(pt.asOf||todayISO()))}</div></div>
+    ${ws.length?`<div class="sec" style="margin-top:0"><h2>Impegnati</h2></div><div class="card">${ws.map(([wid,w])=>`<div class="row"><span class="dot" style="--k:var(--wish)"></span><span class="t"><b>${esc(w.name)}</b><s>${esc(mLabel(w.m))}</s></span><span class="v">${E(w.amt)}</span></div>`).join('')}</div>`:''}
+    <div class="sec"><h2>Movimenti da allora</h2></div><div class="card">${hist.length?hist.map(t=>`<button class="row" data-tx="${esc(t.doc)}|${esc(t.id)}"><span class="t"><b>${t.amt<0?'Versato':'Prelevato'}</b><s>${esc(dayLabel(t.d))}</s></span><span class="v ${t.amt<0?'pos':''}">${t.amt<0?'+':'−'}${E(Math.abs(t.amt))}</span></button>`).join(''):'<div class="empty">Nessun movimento dal saldo di partenza</div>'}</div>
+    <div class="btns" style="margin-top:12px"><button class="btn" id="potEdit">Correggi saldo o impostazioni</button></div>`);
+  $('#potEdit').onclick=openPots;
+  $$('#sheetBody [data-tx]').forEach(el=>el.onclick=()=>{const [d,i]=el.dataset.tx.split('|');openTx(d,i)});
+}
+
 /* ============ sheet ============ */
 function openSheet(title,html){$('#sheetTitle').textContent=title;$('#sheetBody').innerHTML=html;$('#scrim').classList.add('on');$('#sheet').classList.add('on');$('#sheetBody').scrollTop=0}
 function closeSheet(){$('#scrim').classList.remove('on');$('#sheet').classList.remove('on')}
@@ -839,13 +921,15 @@ $('#pNext').onclick=()=>{S.month=addM(S.month,1);wishDraft.m=null;render()};
 $('#btnSettings').onclick=()=>{if(db&&loaded()) openSettings()};
 $$('.nav button').forEach(b=>b.onclick=()=>{S.tab=b.dataset.tab;try{localStorage.setItem('cdc-tab',S.tab)}catch(e){}render();window.scrollTo(0,0)});
 $('#view').addEventListener('click',e=>{
-  const go=e.target.closest('[data-go]');if(go){const g=go.dataset.go;if(g==='mov-da'){S.tab='mov';S.movFilter='da'}else S.tab=g;render();window.scrollTo(0,0);return}
+  const go=e.target.closest('[data-go]');if(go){const g=go.dataset.go;if(g==='mov-da'){S.tab='mov';S.movFilter='da'}else if(g==='mov-pot'){S.tab='mov';S.movFilter='pot'}else S.tab=g;render();window.scrollTo(0,0);return}
   const tx=e.target.closest('[data-tx]');if(tx){const [doc,id]=tx.dataset.tx.split('|');openTx(doc,id);return}
   if(e.target.closest('[data-more]')){S.showAllFixed=true;render();return}
   const fl=e.target.closest('[data-filter]');if(fl){S.movFilter=fl.dataset.filter;render();return}
   if(e.target.closest('#btnImport')){pickFile();return}
   if(e.target.closest('#btnAddTx')){openAddTx();return}
   const rc=e.target.closest('[data-rec]');if(rc){openRec(rc.dataset.rec);return}
+  const pt=e.target.closest('[data-pot]');if(pt){openPot(pt.dataset.pot);return}
+  if(e.target.closest('#btnPots')){openPots();return}
 });
 
 /* ============ boot: dati sincronizzati in un repo GitHub privato ============ */
@@ -870,7 +954,7 @@ function publishState(){
   S.settings=Object.assign({cycleDay:20,alarm:.9},cfg.settings||{});
   S.cats=(cfg.cats&&cfg.cats.list)||[];S.catMap={};for(const c of S.cats) S.catMap[c.n]=c;
   S.rules={desc:(cfg.rules&&cfg.rules.desc)||[],bank:(cfg.rules&&cfg.rules.bank)||[]};
-  S.rec=(cfg.rec&&cfg.rec.items)||{}; S.plan=(cfg.plan&&cfg.plan.months)||{}; S.wishes=cfg.wish||{};
+  S.rec=(cfg.rec&&cfg.rec.items)||{}; S.plan=(cfg.plan&&cfg.plan.months)||{}; S.wishes=cfg.wish||{}; S.pots={items:(cfg.pots&&cfg.pots.items)||{},conto:(cfg.pots&&cfg.pots.conto)||null};
   const names=new Set(Object.keys(cache.files).concat(cache.pending.map(p=>p.file)));
   const tx={};for(const n of names){if(!/^tx-\d{4}\.json$/.test(n)) continue;Object.assign(tx,viewOf(n))}
   S.txDocs=tx;_txCache=null;
