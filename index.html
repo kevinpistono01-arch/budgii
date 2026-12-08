@@ -227,7 +227,8 @@ const loaded=()=>['settings','cats','rules','rec','plan','tx','wish'].every(k=>S
 
 /* ============ model ============ */
 function catInfo(n){return S.catMap[n]||{n,tipo:'Uscita',nat:'Variabile',macro:'Altro'}}
-function budgetMonth(t){const ti=catInfo(t.cat).tipo;const day=Number(t.d.slice(8,10));const cal=t.d.slice(0,7);return (ti==='Entrata'&&day>=(S.settings.cycleDay||20))?addM(cal,1):cal}
+// dal giorno del ciclo (20) entrate e risparmi contano per il mese dopo: con lo stipendio del 26 si mettono da parte i soldi del mese nuovo
+function budgetMonth(t){const ti=catInfo(t.cat).tipo;const day=Number(t.d.slice(8,10));const cal=t.d.slice(0,7);return ((ti==='Entrata'||ti==='Risparmio')&&day>=(S.settings.cycleDay||20))?addM(cal,1):cal}
 let _txCache=null;
 function allTx(){
   if(_txCache) return _txCache;
@@ -475,7 +476,7 @@ function renderMov(v){
   let lastD=null,buf='';
   for(const t of list){if(t.d!==lastD){if(buf) h+=`<div class="card">${buf}</div>`;buf='';h+=`<div class="daylbl">${esc(dayLabel(t.d))}</div>`;lastD=t.d}buf+=txRow(t)}
   if(buf) h+=`<div class="card">${buf}</div>`;
-  h+=`<p class="hint" style="margin-top:12px">Le entrate dal giorno ${S.settings.cycleDay} in poi contano per il mese dopo: lo stipendio del 26 apre il mese successivo.</p>`;
+  h+=`<p class="hint" style="margin-top:12px">Entrate e risparmi dal giorno ${S.settings.cycleDay} in poi contano per il mese dopo: lo stipendio del 26 e i soldi che metti da parte quel giorno sono del mese successivo.</p>`;
   v.innerHTML=h;
 }
 function openTx(doc,id){
