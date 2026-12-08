@@ -755,7 +755,7 @@ async function ghGet(name){const r=await api(dirPath()+'/'+name+'?ref='+encodeUR
 async function ghPut(name,data,sha){const body={message:`conti: aggiorna ${name}`,content:b64e(JSON.stringify(data,null,0)),branch:gh.branch||'main'};if(sha) body.sha=sha;
   const r=await api(dirPath()+'/'+name,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok) throw {status:r.status};const j=await r.json();return j.content.sha}
 function setSync(st,msg){syncState=st;syncErr=msg||'';const d=$('#syncDot');if(d){d.className='sync '+(st==='ok'?'ok':st==='saving'?'saving':st==='err'?'err':'');d.title=st==='err'?('Non sincronizzato: '+syncErr):st==='saving'?'Salvo…':st==='ok'?'Sincronizzato':'Sincronizzazione'}}
-function errMsg(e){const s=e&&e.status;return s===401?'token non valido o scaduto':s===403?'il token non ha il permesso di scrivere':s===404?'repository o cartella non trovati':navigator.onLine===false?'sei offline':'errore di rete'}
+function errMsg(e){const s=e&&e.status;return s===401?'GitHub non accetta il token (sbagliato, incompleto o scaduto). Ricopialo per intero: inizia con github_pat_ e non deve avere spazi':s===403?'il token non ha il permesso di scrivere':s===404?'repository o cartella non trovati':navigator.onLine===false?'sei offline':'errore di rete'}
 function scheduleFlush(){clearTimeout(flushT);flushT=setTimeout(flush,2500)}
 async function flush(){
   if(flushing||!gh||!cache.pending.length) return; flushing=true; setSync('saving');
@@ -800,7 +800,7 @@ function renderSetup(err){
       <li>Permissions → Repository → <b>Contents: Read and write</b>.</li>
       <li>Generate token, copialo e incollalo qui.</li>
     </ol>
-    <label class="f"><span>Token GitHub</span><input type="password" id="ghTok" autocomplete="off" placeholder="github_pat_…" value=""></label>
+    <label class="f"><span>Token GitHub</span><input type="text" id="ghTok" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="github_pat_…" value="" style="font-family:var(--f-mono);font-size:13px"></label>
     <details><summary class="hint" style="cursor:pointer">Dove sono i dati</summary>
       <div class="grid2" style="margin-top:10px"><label class="f"><span>Utente</span><input type="text" id="ghOwner" value="${esc((gh&&gh.owner)||'kevinpistono01-arch')}"></label><label class="f"><span>Repository</span><input type="text" id="ghRepo" value="${esc((gh&&gh.repo)||'Home-assistant-Kevin')}"></label></div>
       <div class="grid2"><label class="f"><span>Cartella</span><input type="text" id="ghPath" value="${esc((gh&&gh.path)||'budget/dati')}"></label><label class="f"><span>Branch</span><input type="text" id="ghBranch" value="${esc((gh&&gh.branch)||'main')}"></label></div>
@@ -810,7 +810,8 @@ function renderSetup(err){
   </section>`;
   $('#ghGo').onclick=async()=>{
     const cfg={owner:$('#ghOwner').value.trim(),repo:$('#ghRepo').value.trim(),path:$('#ghPath').value.trim(),branch:$('#ghBranch').value.trim()||'main',token:$('#ghTok').value.trim()};
-    if(!cfg.token){toast('Incolla il token');return}
+    cfg.token=cfg.token.replace(/\s+/g,'');if(!cfg.token){toast('Incolla il token');return}
+    if(!/^(github_pat_|ghp_)/.test(cfg.token)){renderSetup('Questo non sembra un token GitHub: deve iniziare con github_pat_ (o ghp_ per i token classici). Ricopialo da GitHub.');return}
     const b=$('#ghGo');b.disabled=true;b.textContent='Mi collego…';
     const prev=gh;gh=cfg;
     try{const list=await ghList();if(!list.some(f=>f.name==='cfg.json')) throw {status:404};
