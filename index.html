@@ -157,6 +157,26 @@ tr:last-child td{border-bottom:0}
 .imp .d{font-size:13.5px;line-height:1.35;min-width:0;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .imp select{grid-column:2 / span 2;padding:8px 10px;font-size:14px}
 .loading{padding:60px 16px;text-align:center;color:var(--ink3)}
+.blk{min-width:0}
+.blk>.sec{margin-top:22px}
+.heat{border-collapse:separate;border-spacing:2px;width:100%;font-size:12.5px}
+.heat th,.heat td{border:0;padding:6px 8px;white-space:nowrap}
+.heat td{text-align:right;border-radius:4px;font-family:var(--f-mono);font-variant-numeric:tabular-nums}
+.heat td.n{text-align:left;font-family:var(--f-body);color:var(--ink2);max-width:190px;overflow:hidden;text-overflow:ellipsis}
+.heat td.z{color:var(--ink3)}
+.kpi-note{font-size:12px;color:var(--ink3)}
+@media (max-width:999px){.desk{display:none!important}}
+@media (min-width:1000px){
+  main.wide{max-width:1240px}
+  .top-in{max-width:1240px}
+  .og{display:grid;grid-template-columns:400px minmax(0,1fr);gap:32px;align-items:start}
+  .og-a{position:sticky;top:calc(72px + env(safe-area-inset-top,0px))}
+  .og-b>.sec:first-child,.og-b>.blk:first-child>.sec{margin-top:18px}
+  .an-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 24px;align-items:start}
+  .an-grid .blk.wide{grid-column:1 / -1}
+  .tiles.k6{grid-template-columns:repeat(6,minmax(0,1fr))}
+  .chart svg{min-width:0}
+}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 .sync{width:9px;height:9px;border-radius:999px;background:var(--ink3);flex:0 0 auto}
 .sync.ok{background:var(--good)} .sync.saving{background:var(--wish)} .sync.err{background:var(--bad)}
@@ -389,7 +409,7 @@ let render=function(){
   if(!db){$('#view').innerHTML=`<div class="empty" style="padding-top:60px"><b>Database non disponibile qui</b>Collega GitHub dalle impostazioni.</div>`;return}
   if(!loaded()){$('#view').innerHTML='<div class="loading">Carico i tuoi conti…</div>';return}
   _txCache=null;
-  const v=$('#view');
+  const v=$('#view');v.className=(S.tab==='oggi'||S.tab==='storico')?'wide':'';
   ({oggi:renderOggi,mov:renderMov,cista:renderCista,piano:renderPiano,storico:renderStorico})[S.tab](v);
 };
 
@@ -401,7 +421,7 @@ function renderOggi(v){
   const tot=Math.max(c.entrate,c.fixEff+c.savEff+c.varSpent+c.wishSum,1);
   const seg=(val,col)=>val>0?`<i style="width:${(val/tot*100).toFixed(2)}%;background:${col}"></i>`:'';
   const free=Math.max(c.spendibile,0);
-  let h=`<section class="hero">
+  let h=`<div class="og"><div class="og-a"><section class="hero">
     <span class="eyebrow">${c.closed?'Avanzato a '+esc(mName(S.month)):isCur?'Puoi ancora spendere':'Spendibile in '+esc(mName(S.month))}</span>
     <div class="big ${c.spendibile<0?'neg':''}">${E0(c.spendibile)}</div>
     <div class="sub">${c.daysLeft>0&&perDay!=null?`circa <b>${E0(perDay)} al giorno</b> per ${c.daysLeft} giorn${c.daysLeft===1?'o':'i'}`:'mese chiuso'}${c.salaryKnown?'':' · <b>stipendio stimato</b>'}</div>
@@ -424,6 +444,8 @@ function renderOggi(v){
     const ua=unassignedPotTx();if(ua.length) h+=`<button class="row" data-go="mov-pot"><span class="chip warn">${ua.length}</span><span class="t"><b>Movimenti dei salvadanai da assegnare</b><s>Dimmi da quale salvadanaio vengono, così i saldi restano giusti</s></span><span aria-hidden="true">›</span></button>`;
     h+=`</div>`;}
   if(c.uncls) h+=`<button class="card row" style="margin-top:12px" data-go="mov-da"><span class="chip warn">${c.uncls}</span><span class="t"><b>Movimenti da classificare</b><s>Finché non hanno una categoria contano tra le variabili</s></span><span aria-hidden="true">›</span></button>`;
+  h+=`</div><div class="og-b">`;
+  if(isCur) h+=`<div class="blk desk"><div class="sec"><h2>Ritmo di spesa del mese</h2><button class="act" data-go="storico">Andamento</button></div><div class="card chart" style="padding:10px 6px">${paceChart(S.month,180)}</div></div>`;
   // controllo estratto conto
   if(isCur){const ci=checkInfo();const stale=ci.daysSince==null||ci.daysSince>=7;
     if(stale||ci.miss.length||ci.prevMiss.length){
@@ -456,6 +478,7 @@ function renderOggi(v){
   if(c.projSpent) h+=`<p class="hint" style="margin-top:10px">Progetti casa (fuori budget, non sottratti): ${E(c.projSpent)}.</p>`;
   // ultimi movimenti
   h+=`<div class="sec"><h2>Ultimi movimenti</h2><button class="act" data-go="mov">Tutti</button></div><div class="card">${c.tx.slice(0,6).map(txRow).join('')||'<div class="empty">Nessun movimento in questo mese</div>'}</div>`;
+  h+=`</div></div>`;
   v.innerHTML=h;
 }
 function txRow(t){
@@ -760,7 +783,7 @@ function openRec(id){
 
 /* ============ STORICO ============ */
 function svgBars(rows,series,opt){ // barre impilate per mese, una scala sola
-  const W=520,H=opt.h||210,L=46,R=8,T=12,B=26;const max=Math.max(opt.min||100,...rows.map(r=>Math.max(series.reduce((a,s)=>a+Math.max(r[s.k]||0,0),0),r[opt.ref]||0)));
+  const W=opt.w||520,H=opt.h||210,L=46,R=8,T=12,B=26;const max=Math.max(opt.min||100,...rows.map(r=>Math.max(series.reduce((a,s)=>a+Math.max(r[s.k]||0,0),0),r[opt.ref]||0)));
   const step=[100,200,250,500,1000,2000,2500,5000].find(x=>max/x<=4)||10000;const top=Math.ceil(max/step)*step;
   const y=v=>T+(H-T-B)*(1-v/top);const gw=(W-L-R)/rows.length;const bw=Math.min(24,gw*.55);
   let g='';for(let v=0;v<=top;v+=step) g+=`<line class="grid" x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L-6}" y="${y(v)+4}" text-anchor="end">${v>=1000?(v/1000)+'k':v}</text>`;
@@ -782,41 +805,94 @@ function svgLines(rows,series,label){
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)}">${g}</svg>`;
 }
 const legendHtml=items=>`<div class="legend" style="justify-content:flex-start;margin:0 6px 6px">${items.map(([c,l])=>`<span><b style="background:${c}"></b>${esc(l)}</span>`).join('')}</div>`;
+const PAL=['#2a78d6','#e0662f','#16a172','#8a5cc7','#c08a00','#d0436b','#3ea7b8','#9aa3ab'];
+function svgXY(series,opt){ // linee su asse x numerico (giorni del mese)
+  const W=opt.w||520,H=opt.h||200,L=48,R=12,T=12,B=24;const xs=series.flatMap(s=>s.pts.map(p=>p[0]));const xmax=opt.xmax||Math.max(...xs,1);
+  const vals=series.flatMap(s=>s.pts.map(p=>p[1])).concat(opt.hline!=null?[opt.hline]:[]);const mx=Math.max(100,...vals);
+  const step=[50,100,200,250,500,1000,2000,2500,5000].find(x=>mx/x<=5)||10000;const top=Math.ceil(mx/step)*step;
+  const x=v=>L+(W-L-R)*(v-1)/Math.max(xmax-1,1),y=v=>T+(H-T-B)*(1-v/top);
+  let g='';for(let v=0;v<=top;v+=step) g+=`<line class="grid" x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L-6}" y="${y(v)+4}" text-anchor="end">${v>=1000?(v/1000)+'k':v}</text>`;
+  for(const d of [1,5,10,15,20,25,30].filter(d=>d<=xmax)) g+=`<text x="${x(d)}" y="${H-6}" text-anchor="middle">${d}</text>`;
+  if(opt.hline!=null) g+=`<line x1="${L}" x2="${W-R}" y1="${y(opt.hline)}" y2="${y(opt.hline)}" stroke="var(--bad)" stroke-width="1.5" stroke-dasharray="5 4"/><text x="${W-R}" y="${y(opt.hline)-5}" text-anchor="end" style="fill:var(--bad)">${esc(opt.hlabel||'')} ${E0(opt.hline)}</text>`;
+  for(const s of series){if(!s.pts.length) continue;g+=`<polyline points="${s.pts.map(p=>x(p[0])+','+y(p[1])).join(' ')}" fill="none" stroke="${s.c}" stroke-width="${s.w||2}" ${s.dash?'stroke-dasharray="4 4"':''} stroke-linejoin="round"/>`;
+    const lp=s.pts[s.pts.length-1];g+=`<circle cx="${x(lp[0])}" cy="${y(lp[1])}" r="4" fill="${s.c}" stroke="var(--surface)" stroke-width="1.5"><title>${esc(s.l)} giorno ${lp[0]}: ${E0(lp[1])}</title></circle>`}
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opt.label||'')}">${g}</svg>`;
+}
+function paceChart(k,h){ // spesa variabile cumulata giorno per giorno: questo mese contro la media dei 3 mesi prima
+  const days=Number(new Date(Number(k.slice(0,4)),Number(k.slice(5,7)),0).getDate());const isCur=k===curMonth();const today=isCur?Number(todayISO().slice(8,10)):days;
+  const isVar=t=>catInfo(t.cat).tipo==='Uscita'&&catInfo(t.cat).nat!=='Fissa';
+  const cum=(mk,upto)=>{const byDay=new Array(32).fill(0);for(const t of allTx()){if(t.m===mk&&isVar(t)) byDay[Number(t.d.slice(8,10))]-=t.amt}const out=[];let a=0;for(let d=1;d<=upto;d++){a+=byDay[d];out.push([d,r2(a)])}return out};
+  const curPts=cum(k,today);const prev=[1,2,3].map(i=>cum(addM(k,-i),31)).filter(p=>p[p.length-1][1]>0);
+  const avgPts=[];for(let d=1;d<=days;d++){if(!prev.length) break;avgPts.push([d,r2(prev.reduce((a,p)=>a+(p[d-1]?p[d-1][1]:p[p.length-1][1]),0)/prev.length)])}
+  const c=calc(k);const nowCur=curPts.length?curPts[curPts.length-1][1]:0;const nowAvg=avgPts[today-1]?avgPts[today-1][1]:0;
+  const note=prev.length?(nowCur<=nowAvg?`Al giorno ${today} hai speso <b>${E0(nowAvg-nowCur)} meno</b> della media degli ultimi mesi.`:`Al giorno ${today} hai speso <b style="color:var(--bad)">${E0(nowCur-nowAvg)} più</b> della media degli ultimi mesi.`):'';
+  return `${legendHtml([['var(--var)','Questo mese'],['var(--ink3)','Media 3 mesi prima'],...(c.varBudget?[['var(--bad)','Budget variabili']]:[])])}${svgXY([{pts:avgPts,c:'var(--ink3)',l:'Media 3 mesi',dash:true},{pts:curPts,c:'var(--var)',l:'Questo mese',w:2.5}],{xmax:days,h:h||200,hline:c.varBudget||null,hlabel:'budget',label:'Spesa variabile cumulata'})}${note?`<p class="hint" style="padding:0 8px 4px">${note}</p>`:''}`;
+}
+function svgPosNeg(rows,key,label){
+  const W=520,H=190,L=48,R=8,T=12,B=24;const mx=Math.max(100,...rows.map(r=>Math.abs(r[key])));const step=[100,250,500,1000,2000,2500,5000].find(x=>mx/x<=3)||10000;const top=Math.ceil(mx/step)*step;
+  const y=v=>T+(H-T-B)*(top-v)/(2*top);const gw=(W-L-R)/rows.length;const bw=Math.min(26,gw*.6);
+  let g='';for(let v=-top;v<=top;v+=step) g+=`<line class="grid" x1="${L}" x2="${W-R}" y1="${y(v)}" y2="${y(v)}" ${v===0?'':'stroke-dasharray="3 3"'}/><text x="${L-6}" y="${y(v)+4}" text-anchor="end">${Math.abs(v)>=1000?(v/1000)+'k':v}</text>`;
+  rows.forEach((r,i)=>{const cx=L+gw*i+gw/2,v=r[key];const a=y(Math.max(v,0)),b=y(Math.min(v,0));g+=`<rect x="${cx-bw/2}" y="${a}" width="${bw}" height="${Math.max(b-a,1)}" rx="3" fill="${v>=0?'var(--sav)':'var(--bad)'}"><title>${esc(mLabel(r.k))}: ${E0(v)}</title></rect><text x="${cx}" y="${H-6}" text-anchor="middle">${esc(mShort(r.k).split(' ')[0])}</text>`});
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)}">${g}</svg>`;
+}
 function renderStorico(v){
   const months=[...new Set(allTx().map(t=>t.m))].filter(k=>k<=curMonth()).sort().slice(-12);
   if(!months.length){v.innerHTML='<div class="empty" style="padding-top:60px"><b>Ancora nessun mese</b>Importa i movimenti per vedere lo storico.</div>';return}
   let cumSav=0,cumBal=0;
   const rows=months.map(k=>{const c=calc(k);const saldo=c.entrate-c.fixSpent-c.varSpent-c.savDone;cumSav+=c.savDone;cumBal+=saldo;
-    return {k,c,entrate:c.entrate,fisse:c.fixSpent,variabili:c.varSpent,risparmi:Math.max(c.savDone,0),saldo,cumSav,cumBal,messoDaParte:cumSav+cumBal,rate:c.entrate>0?(c.savDone+saldo)/c.entrate:0}});
+    const fixPlan=c.fixed.reduce((a,f)=>a+f.budget,0);
+    return {k,c,entrate:c.entrate,fisse:c.fixSpent,fixPlan,variabili:c.varSpent,risparmi:Math.max(c.savDone,0),savNet:c.savDone,saldo,cumSav,cumBal,messoDaParte:cumSav+cumBal,rate:c.entrate>0?(c.savDone+saldo)/c.entrate:0}});
   const closedRows=rows.filter(r=>r.k<curMonth());const avg=f=>closedRows.length?closedRows.reduce((a,r)=>a+r[f],0)/closedRows.length:0;
-  // categorie del mese scelto vs media dei 3 mesi prima
   const k=S.month<=curMonth()?S.month:curMonth();const cur=calc(k);
-  const byCat={};for(const t of cur.tx){const ti=catInfo(t.cat).tipo;if(ti!=="Uscita") continue;byCat[t.cat]=(byCat[t.cat]||0)-t.amt}
+  const byCat={};for(const t of cur.tx){if(catInfo(t.cat).tipo!=="Uscita") continue;byCat[t.cat]=(byCat[t.cat]||0)-t.amt}
   const prevAvg={};for(let i=1;i<=3;i++){for(const t of calc(addM(k,-i)).tx){if(catInfo(t.cat).tipo==='Uscita') prevAvg[t.cat]=(prevAvg[t.cat]||0)-t.amt/3}}
   const cats=Object.entries(byCat).filter(([,x])=>x>0.5).sort((a,b)=>b[1]-a[1]).slice(0,10);const cmax=Math.max(1,...cats.map(([c,x])=>Math.max(x,prevAvg[c]||0)));
   const catBars=cats.map(([c,x])=>{const a=prevAvg[c]||0;const up=a>0&&x>a*1.15;return `<div style="display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;padding:7px 14px"><span style="font-size:13.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c)}</span><span class="num" style="font-size:13px">${E0(x)}${a?` <span style="color:${up?'var(--bad)':'var(--ink3)'}">${up?'▲':''} media ${E0(a)}</span>`:''}</span><div style="grid-column:1 / span 2;position:relative;height:8px;background:var(--surface2);border-radius:999px"><i style="position:absolute;left:0;top:0;bottom:0;width:${(x/cmax*100).toFixed(1)}%;background:${catColor(c)};border-radius:999px"></i>${a?`<i style="position:absolute;top:-3px;bottom:-3px;width:2px;left:calc(${(a/cmax*100).toFixed(1)}% - 1px);background:var(--ink)" title="media 3 mesi"></i>`:''}</div></div>`}).join('');
-  // andamento di una categoria
   const allCats=[...new Set(allTx().filter(t=>catInfo(t.cat).tipo==='Uscita').map(t=>t.cat))].sort();
   const selCat=S.trendCat&&allCats.includes(S.trendCat)?S.trendCat:(cats[0]||[allCats[0]])[0];
   const trendRows=months.map(m=>({k:m,v:-allTx().filter(t=>t.m===m&&t.cat===selCat).reduce((a,t)=>a+t.amt,0)}));
-  v.innerHTML=`<section style="padding-top:18px"><h1 style="font:700 24px/1.2 var(--f-display);margin:0 0 4px">Andamento</h1><p class="hint">Ultimi ${rows.length} mesi. Progetti casa e giroconti esclusi.</p></section>
-  <div class="tiles" style="margin-top:14px">
-    <div class="tile"><span>Messo da parte</span><b style="color:${rows[rows.length-1].messoDaParte<0?'var(--bad)':'inherit'}">${E0(rows[rows.length-1].messoDaParte)}</b><i>risparmi + avanzi da ${esc(mShort(months[0]))}</i></div>
+  // --- solo computer: variabili per categoria (impilate), mappa categorie × mesi, fisse previste/pagate, risparmi netti, esercenti
+  const varTot={};for(const t of allTx()){if(months.includes(t.m)&&catInfo(t.cat).tipo==='Uscita'&&catInfo(t.cat).nat!=='Fissa') varTot[t.cat]=(varTot[t.cat]||0)-t.amt}
+  const topVar=Object.entries(varTot).sort((a,b)=>b[1]-a[1]).slice(0,7).map(x=>x[0]);
+  const varRows=months.map(m=>{const r={k:m,_altro:0};for(const t of allTx()){if(t.m!==m||catInfo(t.cat).tipo!=='Uscita'||catInfo(t.cat).nat==='Fissa') continue;const key=topVar.includes(t.cat)?t.cat:'_altro';r[key]=(r[key]||0)-t.amt}return r});
+  const varSeries=topVar.map((c,i)=>({k:c,c:PAL[i],l:c})).concat([{k:'_altro',c:PAL[7],l:'Altro'}]);
+  const heatCats=Object.entries(allTx().reduce((o,t)=>{if(months.includes(t.m)&&catInfo(t.cat).tipo==='Uscita'){o[t.cat]=(o[t.cat]||0)-t.amt}return o},{})).filter(([,x])=>x>1).sort((a,b)=>b[1]-a[1]).slice(0,16).map(x=>x[0]);
+  const heatVal=(c,m)=>-allTx().filter(t=>t.m===m&&t.cat===c).reduce((a,t)=>a+t.amt,0);
+  const heat=`<table class="heat"><thead><tr><th style="text-align:left">Categoria</th>${months.map(m=>`<th>${esc(mShort(m))}</th>`).join('')}<th>Media</th></tr></thead><tbody>${heatCats.map(c=>{const vals=months.map(m=>heatVal(c,m));const mx=Math.max(...vals,1);const cl=vals.filter((_,i)=>months[i]<curMonth());const av=cl.length?cl.reduce((a,b)=>a+b,0)/cl.length:0;
+    return `<tr><td class="n" title="${esc(c)}">${esc(c)}</td>${vals.map(v=>v>0.5?`<td style="background:color-mix(in srgb,${catColor(c)} ${Math.round(8+v/mx*52)}%,transparent)">${E0(v)}</td>`:'<td class="z">—</td>').join('')}<td style="color:var(--ink2)">${av?E0(av):'—'}</td></tr>`}).join('')}</tbody></table>`;
+  const since=addM(curMonth(),-3)+'-01';const mer={};
+  for(const t of allTx()){if(t.d<since||t.amt>=0||catInfo(t.cat).tipo!=='Uscita'||catInfo(t.cat).nat==='Fissa') continue;let n=cleanDesc(t.desc).replace(/[*#].*$/,'').split(/\s+/).slice(0,3).join(' ')||t.desc;if(/^(pagamento|bonifico|addebito|commissione)/i.test(n)){const kw=t.det?defaultKeyword(t.desc,t.det):'';n=kw&&!/^(pagamento|bonifico|addebito)/i.test(kw)?kw:(/^bonifico/i.test(n)?'Bonifici vari':'Carta, senza nome negozio')}const key=n.toLowerCase();(mer[key]=mer[key]||{n,cat:t.cat,tot:0,cnt:0});mer[key].tot-=t.amt;mer[key].cnt++}
+  const merTop=Object.values(mer).sort((a,b)=>b.tot-a.tot).slice(0,12);
+  const pots=potList();
+  const last=rows[rows.length-1];
+  v.innerHTML=`<section style="padding-top:18px"><h1 style="font:700 24px/1.2 var(--f-display);margin:0 0 4px">Andamento</h1><p class="hint">Ultimi ${rows.length} mesi, mesi di budget (dal 26 al 25 per le entrate). Progetti casa e giroconti esclusi.</p></section>
+  <div class="tiles k6" style="margin-top:14px">
+    <div class="tile"><span>Messo da parte</span><b style="color:${last.messoDaParte<0?'var(--bad)':'inherit'}">${E0(last.messoDaParte)}</b><i>risparmi + avanzi da ${esc(mShort(months[0]))}</i></div>
     <div class="tile"><span>Tasso di risparmio</span><b>${Math.round(avg('rate')*100)}%</b><i>media mesi chiusi · obiettivo 25%</i></div>
     <div class="tile"><span>Uscite medie</span><b>${E0(avg('fisse')+avg('variabili'))}</b><i>fisse ${E0(avg('fisse'))} · variabili ${E0(avg('variabili'))}</i></div>
     <div class="tile"><span>Entrate medie</span><b>${E0(avg('entrate'))}</b><i>mesi chiusi</i></div>
+    <div class="tile desk"><span>Risparmi fatti</span><b>${E0(last.cumSav)}</b><i>da ${esc(mShort(months[0]))} · ${E0(avg('savNet'))}/mese</i></div>
+    <div class="tile desk"><span>Salvadanai</span><b>${pots.length?E0(pots.reduce((a,pt)=>a+potBalance(pt.id),0)):'—'}</b><i>${pots.length?pots.map(pt=>esc(pt.name)+' '+E0(potBalance(pt.id))).join(' · '):'non impostati'}</i></div>
   </div>
-  <div class="sec"><h2>Entrate e uscite</h2></div>
-  <div class="card chart" style="padding:10px 6px">${legendHtml([['var(--rule)','Entrate'],['var(--fix)','Fisse'],['var(--var)','Variabili'],['var(--sav)','Risparmi']])}${svgBars(rows,[{k:'fisse',c:'var(--fix)',l:'Fisse'},{k:'variabili',c:'var(--var)',l:'Variabili'},{k:'risparmi',c:'var(--sav)',l:'Risparmi'}],{ref:'entrate',refLabel:'Entrate',label:'Entrate e uscite per mese'})}</div>
-  <div class="sec"><h2>Quanto ho messo da parte</h2></div>
+  <div class="an-grid">
+  <div class="blk"><div class="sec"><h2>Entrate e uscite</h2></div>
+  <div class="card chart" style="padding:10px 6px">${legendHtml([['var(--rule)','Entrate'],['var(--fix)','Fisse'],['var(--var)','Variabili'],['var(--sav)','Risparmi']])}${svgBars(rows,[{k:'fisse',c:'var(--fix)',l:'Fisse'},{k:'variabili',c:'var(--var)',l:'Variabili'},{k:'risparmi',c:'var(--sav)',l:'Risparmi'}],{ref:'entrate',refLabel:'Entrate',label:'Entrate e uscite per mese'})}</div></div>
+  <div class="blk"><div class="sec"><h2>Quanto ho messo da parte</h2></div>
   <div class="card chart" style="padding:10px 6px">${legendHtml([['var(--sav)','Risparmi fatti (cumulato)'],['var(--accent)','Totale messo da parte']])}${svgLines(rows,[{k:'cumSav',c:'var(--sav)',l:'Risparmi fatti'},{k:'messoDaParte',c:'var(--accent)',l:'Totale messo da parte'}],'Risparmio cumulato')}
-  <p class="hint" style="padding:0 8px 4px">Totale = risparmi fatti più quello che avanza (o manca) ogni mese sul conto. Sotto zero vuol dire che hai speso più di quanto è entrato e hai attinto da altri conti.</p></div>
-  <div class="sec"><h2>Dove vanno i soldi · ${esc(mName(k))}</h2></div>
-  <div class="card" style="padding:6px 0">${catBars||'<div class="empty">Nessuna uscita</div>'}<p class="hint" style="padding:4px 14px 6px">La lineetta nera è la media dei tre mesi prima. ▲ = più del 15% sopra la media.</p></div>
-  <div class="sec"><h2>Una categoria nel tempo</h2></div>
-  <div class="card chart" style="padding:10px 6px"><div style="padding:0 8px 6px"><select id="trCat" aria-label="Categoria">${allCats.map(c=>`<option${c===selCat?' selected':''}>${esc(c)}</option>`).join('')}</select></div>${svgBars(trendRows,[{k:'v',c:catColor(selCat),l:selCat}],{h:170,label:'Andamento '+selCat})}</div>
-  <div class="sec"><h2>Mese per mese</h2></div>
-  <div class="tbl"><table><thead><tr><th>Mese</th><th>Entrate</th><th>Fisse</th><th>Variabili</th><th>Risparmi</th><th>Avanzo</th></tr></thead><tbody>${rows.slice().reverse().map(r=>`<tr><td>${esc(mShort(r.k))}</td><td>${E0(r.entrate)}</td><td>${E0(r.fisse)}</td><td>${E0(r.variabili)}</td><td>${E0(r.c.savDone)}</td><td style="color:${r.saldo<0?'var(--bad)':'var(--good)'}">${E0(r.saldo)}</td></tr>`).join('')}</tbody></table></div>`;
+  <p class="hint" style="padding:0 8px 4px">Totale = risparmi fatti più quello che avanza (o manca) ogni mese sul conto. Sotto zero vuol dire che hai speso più di quanto è entrato e hai attinto da altri conti.</p></div></div>
+  <div class="blk desk"><div class="sec"><h2>Ritmo di spesa · ${esc(mName(k))}</h2></div><div class="card chart" style="padding:10px 6px">${paceChart(k,200)}</div></div>
+  <div class="blk desk"><div class="sec"><h2>Avanzo o disavanzo del mese</h2></div><div class="card chart" style="padding:10px 6px">${svgPosNeg(rows,'saldo','Avanzo per mese')}<p class="hint" style="padding:0 8px 4px">Entrate meno fisse, variabili e risparmi fatti. In rosso i mesi coperti con soldi presi da altri conti o dai salvadanai.</p></div></div>
+  <div class="blk wide desk"><div class="sec"><h2>Variabili per categoria</h2></div><div class="card chart" style="padding:10px 6px">${legendHtml(varSeries.map(s=>[s.c,s.l]))}${svgBars(varRows,varSeries,{w:1100,h:250,label:'Spese variabili per categoria e mese'})}</div></div>
+  <div class="blk"><div class="sec"><h2>Dove vanno i soldi · ${esc(mName(k))}</h2></div>
+  <div class="card" style="padding:6px 0">${catBars||'<div class="empty">Nessuna uscita</div>'}<p class="hint" style="padding:4px 14px 6px">La lineetta nera è la media dei tre mesi prima. ▲ = più del 15% sopra la media.</p></div></div>
+  <div class="blk"><div class="sec"><h2>Una categoria nel tempo</h2></div>
+  <div class="card chart" style="padding:10px 6px"><div style="padding:0 8px 6px"><select id="trCat" aria-label="Categoria">${allCats.map(c=>`<option${c===selCat?' selected':''}>${esc(c)}</option>`).join('')}</select></div>${svgBars(trendRows,[{k:'v',c:catColor(selCat),l:selCat}],{h:170,label:'Andamento '+selCat})}</div></div>
+  <div class="blk wide desk"><div class="sec"><h2>Mappa delle uscite · categoria per mese</h2></div><div class="card" style="padding:8px;overflow-x:auto">${heat}<p class="hint" style="padding:6px 6px 2px">Più il colore è pieno, più quel mese hai speso in quella categoria rispetto agli altri mesi. La media conta solo i mesi chiusi.</p></div></div>
+  <div class="blk desk"><div class="sec"><h2>Fisse: previste e pagate</h2></div><div class="card chart" style="padding:10px 6px">${legendHtml([['var(--rule)','Previste (Ricorrenti)'],['var(--fix)','Pagate']])}${svgBars(rows,[{k:'fisse',c:'var(--fix)',l:'Pagate'}],{ref:'fixPlan',refLabel:'Previste',h:190,label:'Fisse previste e pagate'})}</div></div>
+  <div class="blk desk"><div class="sec"><h2>Dove spendi di più · ultimi 3 mesi</h2></div><div class="tbl"><table><thead><tr><th>Esercente</th><th>Volte</th><th>Totale</th></tr></thead><tbody>${merTop.map(m=>`<tr><td title="${esc(m.cat)}">${esc(m.n)}</td><td>${m.cnt}</td><td>${E0(m.tot)}</td></tr>`).join('')||'<tr><td colspan="3">—</td></tr>'}</tbody></table></div></div>
+  <div class="blk wide"><div class="sec"><h2>Mese per mese</h2></div>
+  <div class="tbl"><table><thead><tr><th>Mese</th><th>Entrate</th><th>Fisse</th><th>Variabili</th><th>Risparmi</th><th>Avanzo</th><th class="desk">Tasso risp.</th><th class="desk">Messo da parte</th></tr></thead><tbody>${rows.slice().reverse().map(r=>`<tr><td>${esc(mShort(r.k))}</td><td>${E0(r.entrate)}</td><td>${E0(r.fisse)}</td><td>${E0(r.variabili)}</td><td>${E0(r.c.savDone)}</td><td style="color:${r.saldo<0?'var(--bad)':'var(--good)'}">${E0(r.saldo)}</td><td class="desk">${r.entrate?Math.round(r.rate*100)+'%':'—'}</td><td class="desk">${E0(r.messoDaParte)}</td></tr>`).join('')}</tbody></table></div></div>
+  </div>`;
   $('#trCat').onchange=e=>{S.trendCat=e.target.value;render()};
 }
 
