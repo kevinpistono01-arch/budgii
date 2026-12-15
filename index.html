@@ -165,6 +165,26 @@ tr:last-child td{border-bottom:0}
 .heat td.n{text-align:left;font-family:var(--f-body);color:var(--ink2);max-width:190px;overflow:hidden;text-overflow:ellipsis}
 .heat td.z{color:var(--ink3)}
 .kpi-note{font-size:12px;color:var(--ink3)}
+.cal-wrap{overflow-x:auto;border:1px solid var(--rule);border-radius:var(--r);background:var(--surface)}
+.cal{border-collapse:separate;border-spacing:0;width:100%;font-size:13px;min-width:max-content}
+.cal th,.cal td{padding:8px 10px;border-bottom:1px solid var(--rule);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.cal th{font:500 10.5px var(--f-mono);letter-spacing:.06em;text-transform:uppercase;color:var(--ink3);background:var(--surface)}
+.cal th.cur{color:var(--accent)}
+.cal td{font-family:var(--f-mono)}
+.cal td:first-child,.cal th:first-child{position:sticky;left:0;z-index:1;text-align:left;background:var(--surface);font-family:var(--f-body);max-width:170px;overflow:hidden;text-overflow:ellipsis;box-shadow:1px 0 0 var(--rule)}
+.cal td.z{color:var(--rule)}
+.cal td.ok{color:var(--good)}
+.cal td.late{color:var(--warn);font-weight:600}
+.cal tr.grp td{background:var(--surface2);font:500 10.5px var(--f-mono);letter-spacing:.06em;text-transform:uppercase;color:var(--ink3);padding-top:6px;padding-bottom:6px}
+.cal tr.grp td:first-child{background:var(--surface2)}
+.cal tr.tot td{font-weight:600;color:var(--ink)}
+.cal tr.res td{font-weight:700}
+.cal button.nm{all:unset;cursor:pointer;display:block;max-width:170px;overflow:hidden;text-overflow:ellipsis}
+.cal button.nm:hover{color:var(--accent)}
+.seg{display:inline-flex;border:1px solid var(--rule);border-radius:999px;padding:2px;background:var(--surface)}
+.seg button{padding:5px 10px;border-radius:999px;font-size:12.5px;font-weight:600;color:var(--ink2);white-space:nowrap}
+@media (max-width:999px){.cal td:first-child,.cal th:first-child,.cal button.nm{max-width:128px}.cal th,.cal td{padding:8px 8px}}
+.seg button.on{background:var(--ink);color:var(--bg)}
 @media (max-width:999px){.desk{display:none!important}}
 @media (min-width:1000px){
   main.wide{max-width:1240px}
@@ -409,7 +429,7 @@ let render=function(){
   if(!db){$('#view').innerHTML=`<div class="empty" style="padding-top:60px"><b>Database non disponibile qui</b>Collega GitHub dalle impostazioni.</div>`;return}
   if(!loaded()){$('#view').innerHTML='<div class="loading">Carico i tuoi conti…</div>';return}
   _txCache=null;
-  const v=$('#view');v.className=(S.tab==='oggi'||S.tab==='storico')?'wide':'';
+  const v=$('#view');v.className=(S.tab==='oggi'||S.tab==='storico'||S.tab==='piano')?'wide':'';
   ({oggi:renderOggi,mov:renderMov,cista:renderCista,piano:renderPiano,storico:renderStorico})[S.tab](v);
 };
 
@@ -717,9 +737,41 @@ function drawWishes(){
 }
 
 /* ============ PIANO ============ */
+function calendarHtml(start,n){
+  const months=Array.from({length:n},(_,i)=>addM(start,i));const cm=curMonth();
+  const recs=Object.entries(S.rec).filter(([,r])=>r&&!r.x&&r.on).map(([id,r])=>({id,...r,tipo:catInfo(r.cat).tipo,vals:months.map(m=>recInMonth(r,m))})).filter(r=>r.vals.some(v=>v));
+  // stato delle voci del mese in corso (trovata / manca)
+  const st={};if(months.includes(cm)) for(const it of planned(cm)) st[it.id]=it;
+  const wishes=Object.values(S.wishes).filter(w=>w&&!w.x&&!w.done&&w.on&&!w.pot);
+  const groups=[['Entrata','Entrate previste'],['Uscita','Spese fisse'],['Risparmio','Risparmi']];
+  const sumBy=t=>months.map((m,i)=>recs.filter(r=>r.tipo===t).reduce((a,r)=>a+r.vals[i],0));
+  const inc=sumBy('Entrata'),fix=sumBy('Uscita'),sav=sumBy('Risparmio');
+  const wsum=months.map(m=>wishes.filter(w=>w.m===m).reduce((a,w)=>a+Number(w.amt||0),0));
+  // per il mese in corso le entrate vere sostituiscono la stima, come nel Piano
+  const realInc=months.map((m,i)=>m===cm?calc(m).entrate:inc[i]);
+  const cell=(r,i)=>{const v=r.vals[i];if(!v) return '<td class="z">·</td>';const m=months[i];
+    if(m===cm&&st[r.id]){const x=st[r.id];if(x.status==='ok') return `<td class="ok" title="${esc(dayLabel(x.paid.d))}">✓ ${E0(Math.abs(x.paid.amt))}</td>`;if(x.status==='late') return `<td class="late" title="doveva già passare">${E0(v)} !</td>`}
+    return `<td title="${esc(r.name)} · ${esc(mLabel(m))}${r.day?' · il '+r.day:''}">${E0(v)}</td>`};
+  let rows='';
+  for(const [t,l] of groups){const list=recs.filter(r=>r.tipo===t).sort((a,b)=>(a.day||40)-(b.day||40)||b.amt-a.amt);if(!list.length) continue;
+    rows+=`<tr class="grp"><td>${l}</td>${months.map(()=>'<td></td>').join('')}</tr>`;
+    rows+=list.map(r=>`<tr><td><button class="nm" data-rec="${esc(r.id)}" title="${esc(r.name)} · ${esc(r.cat)}">${esc(r.name)}${r.day?` <span style="color:var(--ink3);font-size:11.5px">· ${r.day}</span>`:''}</button></td>${months.map((_,i)=>cell(r,i)).join('')}</tr>`).join('');}
+  if(wsum.some(v=>v)) rows+=`<tr class="grp"><td>In programma</td>${months.map(()=>'<td></td>').join('')}</tr><tr><td>Spese in programma</td>${wsum.map(v=>v?`<td>${E0(v)}</td>`:'<td class="z">·</td>').join('')}</tr>`;
+  const res=months.map((_,i)=>realInc[i]-fix[i]-sav[i]-wsum[i]);
+  rows+=`<tr class="grp"><td>Totali</td>${months.map(()=>'<td></td>').join('')}</tr>
+    <tr class="tot"><td>Entrate</td>${realInc.map((v,i)=>`<td>${E0(v)}${months[i]===cm&&calc(cm).salaryKnown?'':''}</td>`).join('')}</tr>
+    <tr class="tot"><td>− Fisse</td>${fix.map(v=>`<td>${E0(v)}</td>`).join('')}</tr>
+    <tr class="tot"><td>− Risparmi</td>${sav.map(v=>`<td>${E0(v)}</td>`).join('')}</tr>
+    ${wsum.some(v=>v)?`<tr class="tot"><td>− In programma</td>${wsum.map(v=>`<td>${E0(v)}</td>`).join('')}</tr>`:''}
+    <tr class="res"><td>Resta per le variabili</td>${res.map(v=>`<td style="color:${v<0?'var(--bad)':'var(--good)'}">${E0(v)}</td>`).join('')}</tr>`;
+  return `<div class="cal-wrap"><table class="cal"><thead><tr><th>Voce</th>${months.map(m=>`<th class="${m===cm?'cur':''}">${esc(mShort(m))}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
+}
 function renderPiano(v){
   const k=S.month;const c=calc(k);const P=S.plan[k]||{};
   let h=`<section style="padding-top:18px"><h1 style="font:700 24px/1.2 var(--f-display);margin:0 0 4px">Piano di ${esc(mLabel(k))}</h1><p class="hint">Entrate e fisse si calcolano da sole. Tu decidi i budget delle variabili e i risparmi extra.</p></section>
+  <div class="sec"><h2>Calendario delle spese pianificate</h2><span class="act seg" role="group" aria-label="Quanti mesi">${[3,6,12].map(n=>`<button data-caln="${n}" class="${(S.calN||(window.innerWidth>=1000?12:6))===n?'on':''}">${n}${n===12?' mesi':''}</button>`).join('')}</span></div>
+  ${calendarHtml(k,S.calN||(window.innerWidth>=1000?12:6))}
+  <p class="hint" style="margin-top:8px">Tutte le ricorrenti mese per mese, da ${esc(mName(k))} in avanti. ✓ = già pagata questo mese, ! = doveva già passare. Le entrate sono stime (la 13ª conta a gennaio, la 14ª ad agosto), tranne il mese in corso. Tocca una voce per modificarla.</p>
   <div class="card" style="padding:12px 14px;margin-top:14px">
     ${c.inc.map(x=>`<div class="kv"><span>${esc(x.cat)} ${x.cat==='Stipendio'||x.cat==='Tredicesima / Premi'?(x.real>0?'<span class="chip good">reale</span>':'<span class="chip">stima</span>'):''}</span><b>${E(x.amount)}</b></div>`).join('')||'<div class="kv"><span>Nessuna entrata</span><b>—</b></div>'}
     <div class="kv tot"><span>Entrate</span><b>${E(c.entrate)}</b></div>
@@ -1006,6 +1058,7 @@ $('#view').addEventListener('click',e=>{
   if(e.target.closest('#btnAddTx')){openAddTx();return}
   const rc=e.target.closest('[data-rec]');if(rc){openRec(rc.dataset.rec);return}
   const pt=e.target.closest('[data-pot]');if(pt){openPot(pt.dataset.pot);return}
+  const cn=e.target.closest('[data-caln]');if(cn){S.calN=Number(cn.dataset.caln);render();return}
   if(e.target.closest('#btnPots')){openPots();return}
 });
 
