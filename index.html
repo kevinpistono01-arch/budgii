@@ -281,11 +281,24 @@ function recAmt(r,k){
   if(!r||!r.on||r.x) return 0;
   if(r.from&&k<r.from) return 0; if(r.until&&k>r.until) return 0;
   const mo=Number(k.slice(5,7));
+  if(r.freq==='Quota') return shareAmt(r,k);
   if(r.freq==='Mesi'||!FREQ[r.freq]) return Number((r.months||{})[mo]||0);
   const n=FREQ[r.freq]; if(n===1) return Number(r.amt||0);
   const s=Number(r.start||0);
   return ((mo-s)%n+n)%n===0?Number(r.amt||0):0;
 }
+// Quota: rimborso di una parte delle spese (es. metà di luce, gas, condominio) del mese prima.
+// Mesi chiusi: bollette vere; mese in corso: la più alta tra vere e previste; mesi futuri: previste.
+function shareAmt(r,k){
+  const sh=r.share||{};const j=addM(k,-(sh.lag==null?1:Number(sh.lag)));const cm=curMonth();
+  const src=(sh.of||[]).map(id=>S.rec[id]).filter(x=>x&&!x.x&&x.freq!=='Quota');
+  const byCat={};for(const x of src){byCat[x.cat]=(byCat[x.cat]||0)+recAmt(x,j)}
+  let base=0;for(const [c,est] of Object.entries(byCat)){
+    const real=j<=cm?-allTx().filter(t=>t.m===j&&t.cat===c&&t.amt<0).reduce((a,t)=>a+t.amt,0):0;
+    base+=j<cm?real:j===cm?Math.max(real,est):est}
+  return r2(base*Number(sh.pct==null?50:sh.pct)/100);
+}
+const quotaCats=()=>new Set(Object.values(S.rec).filter(r=>r&&!r.x&&r.on&&r.freq==='Quota').map(r=>r.cat));
 function recInMonth(r,k){ // budget month: income paid from cycleDay on belongs to the next month
   const inc=catInfo(r.cat).tipo==='Entrata'&&Number(r.day||0)>=(S.settings.cycleDay||20);
   return recAmt(r,inc?addM(k,-1):k);
@@ -301,11 +314,12 @@ function calc(k){
   const closed=k<curMonth(); // mese passato: contano solo i movimenti veri
   // entrate
   const incCats=S.cats.filter(c=>c.tipo==='Entrata').map(c=>c.n);
-  const salReal=sum('Stipendio');
+  const salReal=sum('Stipendio');const qc=quotaCats();
   const inc=incCats.map(c=>{const real=sum(c);let est=recSum(c);let amount;
     if(closed) amount=real;
     else if(c==='Stipendio') amount=real>0?real:est;
     else if(c==='Tredicesima / Premi') amount=real>0?real:(salReal>0?0:est);
+    else if(qc.has(c)) amount=real>0?real:est; // rimborso quota: finché non arriva vale la stima
     else amount=real;
     return {cat:c,real,est,amount,isReal:real>0||(c!=='Stipendio'&&c!=='Tredicesima / Premi')}}).filter(x=>x.amount||x.est||x.real);
   const entrate=inc.reduce((a,x)=>a+x.amount,0);
@@ -346,14 +360,14 @@ function calc(k){
 // Voci pianificate (Ricorrenti) del mese con lo stato: trovata nei movimenti, da arrivare, manca
 function planned(k){
   const tx=allTx().filter(t=>t.m===k);const today=todayISO();const isCur=k===today.slice(0,7);const past=k<today.slice(0,7);
-  const items=Object.entries(S.rec).filter(([,r])=>r&&!r.x).map(([id,r])=>({id,name:r.name,cat:r.cat,day:r.day,amt:recInMonth(r,k),tipo:catInfo(r.cat).tipo})).filter(x=>x.amt);
+  const items=Object.entries(S.rec).filter(([,r])=>r&&!r.x).map(([id,r])=>({id,name:r.name,cat:r.cat,day:r.day,amt:recInMonth(r,k),tipo:catInfo(r.cat).tipo,quota:r.freq==='Quota'})).filter(x=>x.amt);
   const used=new Set();
   items.sort((a,b)=>b.amt-a.amt);
   for(const it of items){
     const inc=it.tipo==='Entrata';
     const cands=tx.filter(t=>t.cat===it.cat&&!used.has(t.id)&&(inc?t.amt>0:t.amt<0));
     let m=cands.find(t=>Math.abs(Math.abs(t.amt)-it.amt)<=Math.max(5,it.amt*.2));
-    if(!m&&inc&&it.cat==='Stipendio') m=cands[0]; // lo stipendio cambia ogni mese
+    if(!m&&inc&&(it.cat==='Stipendio'||it.quota)) m=cands[0]; // lo stipendio e i rimborsi quota cambiano ogni mese
     if(m){used.add(m.id);it.paid=m;it.status='ok'}
     else{
       // giorno atteso nel calendario: le entrate dal giorno del ciclo arrivano il mese prima
@@ -794,9 +808,9 @@ function renderPiano(v){
   <div class="card"><div class="planrow"><span class="h" style="text-align:left">Categoria</span><span class="h">Extra</span><span class="h">Fatto</span></div>
   ${S.cats.filter(x=>x.tipo==='Risparmio').map(x=>{const s=c.sav.find(y=>y.cat===x.n)||{plan:0,done:0};const extra=(P.sav||{})[x.n];const auto=s.plan-(Number(extra)||0);return `<div class="planrow"><span class="n">${esc(x.n)}${auto?`<br><span style="color:var(--ink3);font-size:12px">${E0(auto)} da Ricorrenti</span>`:''}</span><input type="number" inputmode="decimal" step="1" data-plan="sav" data-cat="${esc(x.n)}" value="${extra?extra:''}" placeholder="0" aria-label="Risparmio extra ${esc(x.n)}"><span class="s">${s.done?E0(s.done):'—'}</span></div>`}).join('')}
   </div>
-  <div class="sec"><h2>Tutte le ricorrenti</h2><button class="act" id="btnAddRec">+ Aggiungi</button></div>
-  <div class="card">${Object.entries(S.rec).filter(([,r])=>r&&!r.x).sort((a,b)=>(catInfo(a[1].cat).tipo+a[1].cat).localeCompare(catInfo(b[1].cat).tipo+b[1].cat)).map(([id,r])=>{const inM=recInMonth(r,k);return `<button class="row" data-rec="${esc(id)}" style="${r.on?'':'opacity:.5'}"><span class="dot" style="--k:${catColor(r.cat)}"></span><span class="t"><b>${esc(r.name)}</b><s>${esc(r.freq==='Mesi'?'mesi scelti':r.freq)}${r.until?' · fino a '+esc(mShort(r.until)):''}${r.on?'':' · disattivata'}</s></span><span class="v">${inM?E(inM):'<span style="color:var(--ink3)">—</span>'}</span></button>`}).join('')}</div>
-  <p class="hint" style="margin-top:8px">A destra l'importo che pesa su ${esc(mName(k))}. Le entrate che arrivano dal giorno ${S.settings.cycleDay} in poi (13ª, 14ª) contano per il mese dopo.</p>`;
+  <div class="sec"><h2>Tutte le ricorrenti</h2><span><button class="act" id="btnAddQuota" style="margin-right:12px">+ Quota divisa</button><button class="act" id="btnAddRec">+ Aggiungi</button></span></div>
+  <div class="card">${Object.entries(S.rec).filter(([,r])=>r&&!r.x).sort((a,b)=>(catInfo(a[1].cat).tipo+a[1].cat).localeCompare(catInfo(b[1].cat).tipo+b[1].cat)).map(([id,r])=>{const inM=recInMonth(r,k);return `<button class="row" data-rec="${esc(id)}" style="${r.on?'':'opacity:.5'}"><span class="dot" style="--k:${catColor(r.cat)}"></span><span class="t"><b>${esc(r.name)}</b><s>${esc(r.freq==='Mesi'?'mesi scelti':r.freq==='Quota'?(r.share&&r.share.pct||50)+'% di '+((r.share&&r.share.of)||[]).length+' voci, il mese dopo':r.freq)}${r.until?' · fino a '+esc(mShort(r.until)):''}${r.on?'':' · disattivata'}</s></span><span class="v">${inM?E(inM):'<span style="color:var(--ink3)">—</span>'}</span></button>`}).join('')}</div>
+  <p class="hint" style="margin-top:8px">A destra l'importo che pesa su ${esc(mName(k))}. Le entrate che arrivano dal giorno ${S.settings.cycleDay} in poi (es. la 14ª) contano per il mese dopo.</p>`;
   v.innerHTML=h;
   $$('[data-plan]',v).forEach(inp=>inp.addEventListener('change',()=>{const val=parseFloat(String(inp.value).replace(',','.'))||0;const sec=inp.dataset.plan;
     guard(db.doc('cfg/plan').update({months:{[k]:{[sec]:{[inp.dataset.cat]:val}}}}),'Budget salvato')}));
@@ -809,9 +823,27 @@ function renderPiano(v){
     $('#sgGo').onclick=()=>{closeSheet();guard(db.doc('cfg/plan').update({months:{[k]:{var:sug}}}),'Budget impostati')};
   };
   $('#btnAddRec').onclick=()=>openRec(null);
+  const bq=$('#btnAddQuota');if(bq) bq.onclick=()=>openQuota(null);
 
 }
+function openQuota(id){
+  const r=id?S.rec[id]:{name:'Rimborso quota casa',cat:'Rimborso quota casa',freq:'Quota',share:{of:[],pct:50,lag:1},on:true,note:''};const sh=r.share||{of:[],pct:50};
+  const outs=Object.entries(S.rec).filter(([,x])=>x&&!x.x&&x.freq!=='Quota'&&catInfo(x.cat).tipo==='Uscita').sort((a,b)=>a[1].name.localeCompare(b[1].name));
+  openSheet(id?'Rimborso di una quota':'Nuovo rimborso di una quota',`
+    <p class="hint" style="margin-bottom:12px">Entrata che vale una parte delle spese scelte del mese prima: chi divide le bollette con te ti rimborsa la sua quota a fine mese o all'inizio del mese dopo. Con le bollette già pagate usa gli importi veri, per i mesi futuri le ricorrenti.</p>
+    <label class="f"><span>Nome</span><input type="text" id="qName" value="${esc(r.name)}"></label>
+    <div class="grid2"><label class="f"><span>Percentuale</span><input type="number" min="1" max="100" id="qPct" value="${esc(sh.pct==null?50:sh.pct)}"></label><label class="f"><span>Categoria</span><select id="qCat">${catOptions(r.cat,c=>c.tipo==='Entrata')}</select></label></div>
+    <label class="f"><span>Spese divise</span></label><div class="card" style="padding:4px 14px;margin-bottom:12px">${outs.map(([rid,x])=>`<label style="display:flex;align-items:center;gap:10px;padding:8px 0"><input type="checkbox" data-qof="${esc(rid)}" ${(sh.of||[]).includes(rid)?'checked':''} style="width:18px;height:18px;accent-color:var(--accent)"><span>${esc(x.name)}</span></label>`).join('')}</div>
+    <label class="f" style="display:flex;align-items:center;gap:10px"><input type="checkbox" id="qOn" ${r.on?'checked':''} style="width:20px;height:20px;accent-color:var(--accent)"><span style="text-transform:none;letter-spacing:0;font:14px var(--f-body);color:var(--ink2)">Attiva</span></label>
+    <label class="f"><span>Nota</span><input type="text" id="qNote" value="${esc(r.note||'')}"></label>
+    <div class="btns"><button class="btn primary" id="qSave">Salva</button>${id?'<button class="btn danger" id="qDel">Elimina</button>':''}</div>`);
+  $('#qSave').onclick=()=>{const of=$$('[data-qof]').filter(i=>i.checked).map(i=>i.dataset.qof);
+    const item={name:$('#qName').value.trim()||'Rimborso quota',cat:$('#qCat').value,freq:'Quota',amt:0,day:null,start:null,until:null,share:{of,pct:Number($('#qPct').value)||50,lag:1},on:$('#qOn').checked,note:$('#qNote').value.trim()};
+    const rid=id||('r'+uid());closeSheet();guard(db.doc('cfg/rec').update({items:{[rid]:item}}),'Salvato')};
+  if(id) $('#qDel').onclick=()=>{const b=$('#qDel');if(b.dataset.armed){closeSheet();guard(db.doc('cfg/rec').update({items:{[id]:{x:true,on:false}}}),'Eliminato');return}b.dataset.armed='1';b.textContent='Tocca di nuovo'};
+}
 function openRec(id){
+  if(id&&S.rec[id]&&S.rec[id].freq==='Quota') return openQuota(id);
   const r=id?S.rec[id]:{name:'',cat:'Abbonamenti digitali',amt:'',freq:'Mensile',start:null,day:null,on:true,note:''};
   const fr=['Mensile','Bimestrale','Trimestrale','Semestrale','Annuale','Mesi'];
   openSheet(id?'Spesa ricorrente':'Nuova spesa ricorrente',`
