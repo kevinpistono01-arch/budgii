@@ -379,7 +379,7 @@ function planned(k){
     }
   }
   const order={Entrata:0,Uscita:1,Risparmio:2,Progetto:3,Giroconto:4};
-  items.sort((a,b)=>(order[a.tipo]-order[b.tipo])||((a.day||40)-(b.day||40))||b.amt-a.amt);
+  items.sort((a,b)=>(order[a.tipo]-order[b.tipo])||((b.cat==='Stipendio')-(a.cat==='Stipendio'))||((a.day||40)-(b.day||40))||b.amt-a.amt);
   return items;
 }
 function plannedRow(it,k){
@@ -767,7 +767,7 @@ function calendarHtml(start,n){
     if(m===cm&&st[r.id]){const x=st[r.id];if(x.status==='ok') return `<td class="ok" title="${esc(dayLabel(x.paid.d))}">✓ ${E0(Math.abs(x.paid.amt))}</td>`;if(x.status==='late') return `<td class="late" title="doveva già passare">${E0(v)} !</td>`}
     return `<td title="${esc(r.name)} · ${esc(mLabel(m))}${r.day?' · il '+r.day:''}">${E0(v)}</td>`};
   let rows='';
-  for(const [t,l] of groups){const list=recs.filter(r=>r.tipo===t).sort((a,b)=>(a.day||40)-(b.day||40)||b.amt-a.amt);if(!list.length) continue;
+  for(const [t,l] of groups){const list=recs.filter(r=>r.tipo===t).sort((a,b)=>((b.cat==='Stipendio')-(a.cat==='Stipendio'))||(a.day||40)-(b.day||40)||b.amt-a.amt);if(!list.length) continue;
     rows+=`<tr class="grp"><td>${l}</td>${months.map(()=>'<td></td>').join('')}</tr>`;
     rows+=list.map(r=>`<tr><td><button class="nm" data-rec="${esc(r.id)}" title="${esc(r.name)} · ${esc(r.cat)}">${esc(r.name)}${r.day?` <span style="color:var(--ink3);font-size:11.5px">· ${r.day}</span>`:''}</button></td>${months.map((_,i)=>cell(r,i)).join('')}</tr>`).join('');}
   if(wsum.some(v=>v)) rows+=`<tr class="grp"><td>In programma</td>${months.map(()=>'<td></td>').join('')}</tr><tr><td>Spese in programma</td>${wsum.map(v=>v?`<td>${E0(v)}</td>`:'<td class="z">·</td>').join('')}</tr>`;
