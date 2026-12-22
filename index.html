@@ -997,7 +997,7 @@ let openSettings=function(){
     <div class="btns" style="margin-top:8px"><button class="btn sm" id="ncAdd">Aggiungi categoria</button></div>
     <div class="sec"><h2>Copia di sicurezza</h2></div>
     <div class="btns"><button class="btn" id="stExport">Scarica Excel</button></div>
-    <p class="hint" style="margin-top:8px">Un file con tutti i movimenti, le spese ricorrenti e il riepilogo di ogni mese. I dati restano comunque salvati nel tuo GitHub.</p>`);
+    <p class="hint" style="margin-top:8px">Un file con tutti i movimenti, le spese ricorrenti e il riepilogo di ogni mese. I dati restano comunque salvati ${onServer()?'sul tuo server':'nel tuo GitHub'}.</p>`);
   $('#stSave').onclick=()=>{const v=Number($('#stCycle').value)||20;closeSheet();guard(db.doc('cfg/settings').update({cycleDay:Math.min(31,Math.max(1,v))}),'Salvato')};
   $$('[data-rdel]').forEach(b=>b.onclick=()=>{const desc=S.rules.desc.filter((_,i)=>i!==+b.dataset.rdel);guard(db.doc('cfg/rules').update({desc}),'Regola eliminata').then(openSettings)});
   $('#nrAdd').onclick=()=>{const k=$('#nrK').value.trim();if(!k) return;const desc=[{k,c:$('#nrC').value}].concat(S.rules.desc);guard(db.doc('cfg/rules').update({desc}),'Regola aggiunta').then(openSettings)};
@@ -1094,15 +1094,17 @@ $('#view').addEventListener('click',e=>{
   if(e.target.closest('#btnPots')){openPots();return}
 });
 
-/* ============ boot: dati sincronizzati in un repo GitHub privato ============ */
+/* ============ boot: dati sul server che pubblica l'app, se offre /api/; altrimenti in un repo GitHub privato ============ */
 try{const t=localStorage.getItem('cdc-tab');if(t&&['oggi','mov','cista','piano','storico'].includes(t)) S.tab=t}catch(e){}
 let renderQ=null,pending=false;
 function schedule(){if(renderQ) return;renderQ=requestAnimationFrame(()=>{renderQ=null;const ae=document.activeElement;const typing=ae&&$('#view').contains(ae)&&/INPUT|SELECT|TEXTAREA/.test(ae.tagName);if(typing&&S.tab!=='oggi'){pending=true;return}render()})}
 document.addEventListener('focusout',()=>{if(pending){pending=false;setTimeout(render,0)}});
 
 const GH_KEY='cdc-gh', CACHE_KEY='cdc-cache';
-let gh=null, cache={files:{},pending:[]}, flushing=false, flushT=null, syncState='idle', syncErr='', lastPull=0;
+let gh=null, cache={files:{},pending:[]}, flushing=false, flushT=null, syncState='idle', syncErr='', lastPull=0, serverEmpty=false;
+const onServer=()=>!!gh&&gh.mode==='server';
 try{gh=JSON.parse(localStorage.getItem(GH_KEY)||'null')}catch(e){gh=null}
+let backendKnown=onServer();
 try{const c=JSON.parse(localStorage.getItem(CACHE_KEY)||'null');if(c&&c.files) cache=c}catch(e){}
 function saveCache(){try{localStorage.setItem(CACHE_KEY,JSON.stringify(cache))}catch(e){console.warn('cache',e)}}
 const clone=o=>o==null?o:JSON.parse(JSON.stringify(o));
@@ -1130,18 +1132,56 @@ const b64e=str=>{const by=new TextEncoder().encode(str);let bin='';for(let i=0;i
 const b64d=b=>new TextDecoder().decode(Uint8Array.from(atob(String(b).replace(/\s/g,'')),c=>c.charCodeAt(0)));
 function api(sub,opt){opt=opt||{};return fetch(`https://api.github.com/repos/${encodeURIComponent(gh.owner)}/${encodeURIComponent(gh.repo)}/contents/${sub}`,Object.assign({cache:'no-store'},opt,{headers:Object.assign({Authorization:'Bearer '+gh.token,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},opt.headers||{})}))}
 const dirPath=()=>gh.path.replace(/^\/+|\/+$/g,'');
-async function ghList(){const r=await api(dirPath()+'?ref='+encodeURIComponent(gh.branch||'main'));if(r.status===404) return [];if(!r.ok) throw {status:r.status};const j=await r.json();return Array.isArray(j)?j.filter(f=>f.type==='file'&&/^(cfg|tx-\d{4})\.json$/.test(f.name)).map(f=>({name:f.name,sha:f.sha})):[]}
-async function ghGet(name){const r=await api(dirPath()+'/'+name+'?ref='+encodeURIComponent(gh.branch||'main'));if(r.status===404) return {sha:null,data:{}};if(!r.ok) throw {status:r.status};const j=await r.json();
+async function srv(sub,opt){opt=opt||{};const r=await fetch('api/'+sub,Object.assign({cache:'no-store'},opt,{headers:Object.assign({'X-Budgii':'1'},opt.headers||{})}));if(!r.ok) throw {status:r.status};return r.json()}
+/* Senza server ancora scelto si chiede ogni volta: 404 = qui non c'è (es. GitHub Pages). Altri errori = non si sa: non si scrive da nessuna parte. */
+async function findBackend(){
+  if(onServer()) return;
+  backendKnown=false;serverEmpty=false;
+  const ctl=new AbortController(),t=setTimeout(()=>ctl.abort(),8000);
+  try{const r=await fetch('api/ping',{cache:'no-store',signal:ctl.signal});
+    if(r.status!==404){
+      if(!r.ok) throw {status:r.status===403?403:503};
+      const j=await r.json().catch(()=>null);if(!j||j.app!=='budgii-data') throw {status:503};
+      if(j.ready) useServer(); else serverEmpty=true;
+    }
+    backendKnown=true;
+  }finally{clearTimeout(t)}
+}
+function useServer(){ // le modifiche in sospeso restano e vanno al server; il token e gli sha di GitHub non servono più
+  gh={mode:'server'};serverEmpty=false;localStorage.setItem(GH_KEY,JSON.stringify(gh));for(const f of Object.values(cache.files)) f.sha=null;saveCache();
+}
+/* Copia i file da GitHub al server vuoto, li rilegge e li confronta; cfg.json per ultimo, perché è quello che rende "pronto" il server. */
+async function moveToServer(){
+  if(flushing) throw new Error('sto ancora salvando: riprova tra poco');
+  await flush();if(cache.pending.length) throw new Error('ci sono modifiche non ancora salvate su GitHub');
+  if(onServer()) return 0;
+  if(!serverEmpty) throw new Error('il server non è disponibile');
+  flushing=true;
+  try{
+    const names=(await ghList()).map(f=>f.name).sort((a,b)=>(a==='cfg.json')-(b==='cfg.json')||a.localeCompare(b));
+    if(!names.includes('cfg.json')) throw new Error('su GitHub manca cfg.json');
+    const files={};for(const n of names) files[n]=(await ghGet(n)).data;
+    const there=Object.fromEntries((await srv('files')).map(f=>[f.name,f.sha])); // resti di un tentativo interrotto
+    for(const n of names){
+      await srv('files/'+n,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({sha:there[n]||null,data:files[n]})});
+      if(JSON.stringify((await srv('files/'+n)).data)!==JSON.stringify(files[n])) throw new Error('la copia di '+n+' non coincide');
+    }
+    useServer();return names.length;
+  }finally{flushing=false}
+}
+async function ghList(){if(onServer()) return srv('files');const r=await api(dirPath()+'?ref='+encodeURIComponent(gh.branch||'main'));if(r.status===404) return [];if(!r.ok) throw {status:r.status};const j=await r.json();return Array.isArray(j)?j.filter(f=>f.type==='file'&&/^(cfg|tx-\d{4})\.json$/.test(f.name)).map(f=>({name:f.name,sha:f.sha})):[]}
+async function ghGet(name){if(onServer()){try{return await srv('files/'+name)}catch(e){if(e.status===404&&!(cache.files[name]||{}).sha) return {sha:null,data:{}};throw e}}const r=await api(dirPath()+'/'+name+'?ref='+encodeURIComponent(gh.branch||'main'));if(r.status===404) return {sha:null,data:{}};if(!r.ok) throw {status:r.status};const j=await r.json();
   let text=j.content?b64d(j.content):'';if(!text&&j.size>0){const rr=await api(dirPath()+'/'+name+'?ref='+encodeURIComponent(gh.branch||'main'),{headers:{Accept:'application/vnd.github.raw'}});text=await rr.text()}
   return {sha:j.sha,data:text?JSON.parse(text):{}}}
-async function ghPut(name,data,sha){const body={message:`conti: aggiorna ${name}`,content:b64e(JSON.stringify(data,null,0)),branch:gh.branch||'main'};if(sha) body.sha=sha;
+async function ghPut(name,data,sha){if(onServer()) return (await srv('files/'+name,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({sha:sha||null,data})})).sha;const body={message:`conti: aggiorna ${name}`,content:b64e(JSON.stringify(data,null,0)),branch:gh.branch||'main'};if(sha) body.sha=sha;
   const r=await api(dirPath()+'/'+name,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok) throw {status:r.status};const j=await r.json();return j.content.sha}
 function setSync(st,msg){syncState=st;syncErr=msg||'';const d=$('#syncDot');if(d){d.className='sync '+(st==='ok'?'ok':st==='saving'?'saving':st==='err'?'err':'');d.title=st==='err'?('Non sincronizzato: '+syncErr):st==='saving'?'Salvo…':st==='ok'?'Sincronizzato':'Sincronizzazione'}}
-function errMsg(e){const s=e&&e.status;return s===401?'GitHub non accetta il token (sbagliato, incompleto o scaduto). Ricopialo per intero: inizia con github_pat_ e non deve avere spazi':s===403?'il token non ha il permesso di scrivere':s===404?'repository o cartella non trovati':navigator.onLine===false?'sei offline':'errore di rete'}
+function errMsg(e){const s=e&&e.status;if(onServer()||!backendKnown) return s===403?'questo account Tailscale non può entrare':s===404?'sul server mancano dei dati: non salvo niente finché non tornano':navigator.onLine===false?'sei offline':'il server non risponde: controlla che Tailscale sia acceso';return s===401?'GitHub non accetta il token (sbagliato, incompleto o scaduto). Ricopialo per intero: inizia con github_pat_ e non deve avere spazi':s===403?'il token non ha il permesso di scrivere':s===404?'repository o cartella non trovati':navigator.onLine===false?'sei offline':'errore di rete'}
 function scheduleFlush(){clearTimeout(flushT);flushT=setTimeout(flush,2500)}
 async function flush(){
   if(flushing||!gh||!cache.pending.length) return; flushing=true; setSync('saving');
   try{
+    await findBackend();
     for(const f of [...new Set(cache.pending.map(p=>p.file))]){
       for(let attempt=0;attempt<4;attempt++){
         const ops=cache.pending.filter(p=>p.file===f); if(!ops.length) break;
@@ -1154,21 +1194,28 @@ async function flush(){
   }catch(e){console.error(e);setSync('err',errMsg(e))}
   finally{flushing=false;if(cache.pending.length&&syncState!=='err') scheduleFlush()}
 }
+let pulling=false;
 async function pull(force){
-  if(!gh||flushing) return; if(!force&&Date.now()-lastPull<15000) return; lastPull=Date.now();
+  if(flushing||pulling||(backendKnown&&!gh)) return; if(!force&&Date.now()-lastPull<15000) return; lastPull=Date.now(); pulling=true;
   try{
     setSync('saving');
+    await findBackend();if(!gh){render();return}
     const list=await ghList();
-    if(!list.length&&!cache.files['cfg.json']) throw {status:404};
+    if(onServer()?!list.some(f=>f.name==='cfg.json'):!list.length&&!cache.files['cfg.json']) throw {status:404};
     for(const f of list){if(!cache.files[f.name]||cache.files[f.name].sha!==f.sha){const g=await ghGet(f.name);cache.files[f.name]={sha:g.sha,data:g.data}}}
     saveCache(); publishState(); setSync(cache.pending.length?'saving':'ok');
     if(cache.pending.length) flush();
-  }catch(e){console.error(e);setSync('err',errMsg(e));if(!cache.files['cfg.json']) renderSetup(errMsg(e))}
+  }catch(e){console.error(e);setSync('err',errMsg(e));if(!cache.files['cfg.json']){if(onServer()||!backendKnown) renderNoServer(errMsg(e));else renderSetup(errMsg(e))}}
+  finally{pulling=false}
 }
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible') pull(); else if(cache.pending.length){clearTimeout(flushT);flush()}});
 window.addEventListener('online',()=>{pull(true);flush()});
 setInterval(()=>{if(document.visibilityState==='visible') pull()},60000);
 
+function renderNoServer(msg){
+  $('#view').innerHTML=`<section class="setup"><h1 style="font:700 26px/1.2 var(--f-display);margin:0">Non riesco a leggere i tuoi conti</h1><p class="hint">${esc(msg)}</p><button class="btn primary" id="srvRetry">Riprova</button></section>`;
+  $('#srvRetry').onclick=()=>pull(true);
+}
 function renderSetup(err){
   const v=$('#view');
   v.innerHTML=`<section class="setup">
@@ -1203,16 +1250,18 @@ function renderSetup(err){
 }
 function renderSyncSettings(){
   return `<div class="sec"><h2>Sincronizzazione</h2></div>
-  <div class="card" style="padding:12px 14px"><div class="kv"><span>Stato</span><b>${syncState==='err'?'errore: '+esc(syncErr):syncState==='saving'?'salvo…':cache.pending.length?cache.pending.length+' modifiche da inviare':'tutto salvato'}</b></div><div class="kv"><span>Dati</span><b style="font-size:12px">${esc(gh.repo)}/${esc(gh.path)}</b></div></div>
-  <div class="btns" style="margin-top:8px"><button class="btn sm" id="ghSync">Sincronizza ora</button><button class="btn sm danger" id="ghOff">Scollega questo dispositivo</button></div>`;
+  <div class="card" style="padding:12px 14px"><div class="kv"><span>Stato</span><b>${syncState==='err'?'errore: '+esc(syncErr):syncState==='saving'?'salvo…':cache.pending.length?cache.pending.length+' modifiche da inviare':'tutto salvato'}</b></div><div class="kv"><span>Dati</span><b style="font-size:12px">${onServer()?'sul tuo server':esc(gh.repo)+'/'+esc(gh.path)}</b></div></div>
+  <div class="btns" style="margin-top:8px"><button class="btn sm" id="ghSync">Sincronizza ora</button>${serverEmpty?'<button class="btn sm primary" id="ghMove">Sposta i dati su questo server</button>':''}${onServer()?'':'<button class="btn sm danger" id="ghOff">Scollega questo dispositivo</button>'}</div>`;
 }
 const _render=render;
-render=function(){if(!gh){$('#pLbl').textContent=mLabel(S.month);renderSetup();return}_render()};
+render=function(){if(!gh){if(!backendKnown) return;$('#pLbl').textContent=mLabel(S.month);renderSetup();return}_render()};
 const _openSettings=openSettings;
 openSettings=function(){_openSettings();$('#sheetBody').insertAdjacentHTML('beforeend',renderSyncSettings());
   $('#ghSync').onclick=()=>{pull(true);flush();closeSheet()};
-  $('#ghOff').onclick=()=>{const b=$('#ghOff');if(!b.dataset.armed){b.dataset.armed='1';b.textContent='Tocca di nuovo';return}if(cache.pending.length){toast('Ci sono modifiche non ancora salvate');return}localStorage.removeItem(GH_KEY);localStorage.removeItem(CACHE_KEY);gh=null;cache={files:{},pending:[]};closeSheet();render()}};
+  if($('#ghMove')) $('#ghMove').onclick=async()=>{const b=$('#ghMove');b.disabled=true;b.textContent='Copio e confronto…';
+    try{const n=await moveToServer();closeSheet();await pull(true);toast(n+' file copiati e confrontati')}catch(e){console.error(e);b.disabled=false;b.textContent='Riprova a spostare i dati';toast('Non spostati: '+(e.message||errMsg(e)))}};
+  if($('#ghOff')) $('#ghOff').onclick=()=>{const b=$('#ghOff');if(!b.dataset.armed){b.dataset.armed='1';b.textContent='Tocca di nuovo';return}if(cache.pending.length){toast('Ci sono modifiche non ancora salvate');return}localStorage.removeItem(GH_KEY);localStorage.removeItem(CACHE_KEY);gh=null;cache={files:{},pending:[]};closeSheet();render()}};
 if(gh&&cache.files['cfg.json']) publishState();
-render(); if(gh) pull(true);
+render(); pull(true);
 })();
 </script>
