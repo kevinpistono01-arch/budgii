@@ -155,6 +155,7 @@ tr:last-child td{border-bottom:0}
 .imp+.imp{border-top:1px solid var(--rule)}
 .imp input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent)}
 .imp .d{font-size:13.5px;line-height:1.35;min-width:0;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.imp .sus{grid-column:2 / span 2;font-size:12.5px;line-height:1.45;color:var(--ink2);border-left:3px solid var(--warn);padding-left:9px}
 .imp select{grid-column:2 / span 2;padding:8px 10px;font-size:14px}
 .loading{padding:60px 16px;text-align:center;color:var(--ink3)}
 .blk{min-width:0}
@@ -610,6 +611,17 @@ function openAddTx(){
 
 /* ============ IMPORT INTESA ============ */
 function pickFile(){const f=$('#fileIn');f.value='';f.click()}
+const OVERLAP_DAYS=7; // i pagamenti con carta cambiano descrizione dopo qualche giorno: serve un margine
+function shiftDay(iso,n){const d=new Date(iso+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10)}
+function openImport(){
+  const last=allTx().reduce((a,t)=>(t.src==='intesa'||t.src==='excel')&&t.d>a?t.d:a,'');
+  if(!last){pickFile();return}
+  const long=iso=>new Date(iso+'T12:00:00Z').toLocaleDateString('it-IT',{weekday:'long',day:'numeric',month:'long',timeZone:'UTC'});
+  openSheet('Importa estratto Intesa',`<div class="card" style="padding:10px 14px"><div class="kv"><span>Ultimo movimento importato</span><b id="impLast">${esc(long(last))}</b></div><div class="kv"><span>Scarica da Intesa a partire da</span><b id="impFrom">${esc(long(shiftDay(last,-OVERLAP_DAYS)))}</b></div></div>
+    <p class="hint" style="margin:12px 0">Una settimana di margine serve a non perdere i pagamenti registrati in ritardo. Quelli già importati li salto, e ti segnalo quelli con lo stesso importo nello stesso giorno.</p>
+    <div class="btns"><button class="btn primary" id="impPick">Scegli il file</button></div>`);
+  $('#impPick').onclick=pickFile;
+}
 $('#fileIn').addEventListener('change',async e=>{
   const file=e.target.files&&e.target.files[0]; if(!file) return;
   if(!window.XLSX){toast('Lettore Excel non caricato: riprova');return}
@@ -652,32 +664,73 @@ function importReport(n,dupN,learnedN,range){
     <div class="btns" style="margin-top:14px">${nDa?'<button class="btn primary" id="irDa">Classifica i movimenti</button>':''}<button class="btn" id="irOk">Chiudi</button></div>`);
   $('#irOk').onclick=closeSheet;const b=$('#irDa');if(b) b.onclick=()=>{closeSheet();S.tab='mov';S.movFilter='da';render()};
 }
+/* Confronta il file con i movimenti salvati. Le impronte si contano: due pagamenti veri identici nel file restano due.
+   r.sus = sospetto; r.sus.t = movimento già salvato che potrebbe essere lo stesso; r.same = trattalo come lo stesso. */
+const PROVISIONAL=/^pagamento( tramite| effettuato su)? pos( estero)?$/i;
+const isProv=t=>PROVISIONAL.test(norm(t.desc));
+function matchImport(rows){
+  const known=new Map(),add=h=>known.set(h,(known.get(h)||0)+1);
+  // compresi quelli cancellati, così una riga eliminata non torna
+  for(const data of Object.values(S.txDocs)) for(const t of Object.values((data&&data.items)||{})){if(!t||(!t.d&&!t.h)) continue;add(t.h||hashOf(t.d,t.amt,t.desc));(t.alt||[]).forEach(add)}
+  const inApp=new Set(known.keys()),fileHashes=new Set(rows.map(r=>hashOf(r.d,r.amt,r.desc)));
+  const fresh=[],dup=[],seen=new Set();
+  for(const r of rows){
+    const h=hashOf(r.d,r.amt,r.desc),left=known.get(h)||0;
+    if(left>0){known.set(h,left-1);dup.push(r);continue}
+    const o=Object.assign(r,{h,cat:suggestRule(r),keep:true,sus:null,same:false});
+    if(isPotTx(o)&&potList().length){o.pot=suggestPot(o);const pp=S.pots.items[o.pot];if(pp&&pp.cat) o.cat=pp.cat}
+    o.sug=o.cat;
+    if(inApp.has(h)||seen.has(h)) o.sus={why:'Nel file compare più volte identico: di solito sono pagamenti diversi.'};
+    seen.add(h);fresh.push(o);
+  }
+  // stesso importo: prima lo stesso giorno, poi entro 3 giorni se uno dei due è provvisorio; ogni movimento salvato si usa una volta
+  const saved=allTx(),used=new Set(),days=(a,b)=>Math.abs(Date.parse(a)-Date.parse(b))/864e5,savedHash=t=>t.h||hashOf(t.d,t.amt,t.desc);
+  for(const near of [0,3]) for(const o of fresh){
+    if(o.sus) continue;
+    const t=saved.filter(t=>!used.has(t.id)&&r2(t.amt)===o.amt&&(near?t.d!==o.d&&days(t.d,o.d)<=near&&isProv(t)!==isProv(o)&&!fileHashes.has(savedHash(t)):t.d===o.d))
+      .sort((a,b)=>fileHashes.has(savedHash(a))-fileHashes.has(savedHash(b))||isProv(b)-isProv(a)||days(a.d,o.d)-days(b.d,o.d))[0];
+    if(!t) continue;
+    used.add(t.id);
+    const both=fileHashes.has(savedHash(t)),prov=isProv(t)!==isProv(o);
+    o.sus={t,why:both?'Nel file ci sono tutti e due: probabilmente sono diversi.':near?'Stesso importo a pochi giorni di distanza.':prov?'Probabilmente è lo stesso, con la descrizione cambiata dalla banca.':'Stesso importo nello stesso giorno.'};
+    setSame(o,!both&&!near&&(prov||t.src==='manuale'));
+  }
+  for(const o of fresh) if(!o.sus&&fresh.some(x=>x!==o&&x.d===o.d&&x.amt===o.amt)) o.sus={why:'Nel file c’è un altro movimento con lo stesso importo nello stesso giorno.'};
+  fresh.sort((a,b)=>!!b.sus-!!a.sus||(a.d<b.d?1:a.d>b.d?-1:0));
+  return {fresh,dup};
+}
+function setSame(o,same){ // la categoria scelta a mano resta; quella messa in automatico sul provvisorio si aggiorna
+  const t=o.sus.t;o.same=same;
+  o.cat=same&&!(isProv(t)&&(t.cat==='DA CLASSIFICARE'||suggestRule(t)===t.cat))?t.cat:o.sug;
+}
+function mergePatch(o){ // un solo movimento: tiene la descrizione migliore e ricorda entrambe le impronte
+  const t=o.sus.t,old=t.h||hashOf(t.d,t.amt,t.desc),alt=(t.alt||[]).slice(),byHand=t.src==='manuale';
+  if(!byHand&&!(isProv(t)&&!isProv(o))) return {alt:alt.concat(o.h),cat:o.cat};
+  return {desc:byHand?t.desc:o.desc,det:o.det.slice(0,140),acct:o.acct,bank:o.bank,cat:o.cat,h:o.h,alt:alt.concat(old),src:'intesa'};
+}
 function previewImport(res){
   if(res.error){openSheet('Import',`<div class="empty"><b>File non riconosciuto</b>${esc(res.error)}</div>`);return}
-  const known=new Set();for(const t of allTx()){known.add(t.h||hashOf(t.d,t.amt,t.desc));(t.alt||[]).forEach(a=>known.add(a))}
-  // include deleted ones too, so an eliminated row doesn't come back
-  for(const data of Object.values(S.txDocs)) for(const t of Object.values((data&&data.items)||{})){if(t&&t.x&&t.h) known.add(t.h)}
-  const fresh=[],dup=[];
-  for(const r of res.rows){const h=hashOf(r.d,r.amt,r.desc);if(known.has(h)){dup.push(r);continue}known.add(h);const o=Object.assign(r,{h,cat:suggestRule(r),keep:true});if(isPotTx(o)&&potList().length){o.pot=suggestPot(o);const pp=S.pots.items[o.pot];if(pp&&pp.cat) o.cat=pp.cat}fresh.push(o)}
-  fresh.sort((a,b)=>a.d<b.d?1:-1);
+  const {fresh,dup}=matchImport(res.rows);
   const learned={};
   const draw=()=>{
-    const nDa=fresh.filter(r=>r.keep&&r.cat==='DA CLASSIFICARE').length;
-    $('#sheetBody').innerHTML=`<p class="hint" style="margin-bottom:12px"><b style="color:var(--ink)">${fresh.length} nuovi</b> · ${dup.length} già presenti (saltati)${nDa?` · <span style="color:var(--warn)">${nDa} da classificare</span>`:''}. Controlla le categorie proposte dalle tue regole, poi conferma.</p>
-      ${fresh.length?`<div class="card">${fresh.map((r,i)=>`<div class="imp"><input type="checkbox" data-keep="${i}" ${r.keep?'checked':''} aria-label="Importa"><span class="d">${esc(cleanDesc(r.desc))}<br><span style="color:var(--ink3);font-size:12px">${esc(r.d.split('-').reverse().join('/'))}${r.pending?' · non ancora contabilizzato':''}</span></span><span class="num" style="${r.amt>0?'color:var(--good)':''}">${r.amt>0?'+':''}${E(r.amt)}</span><select data-cat="${i}">${catOptions(r.cat)}</select>${r.pot!==undefined?`<select data-pot-sel="${i}" style="grid-column:2 / span 2" aria-label="Salvadanaio">${potOptions(r.pot)}</select>`:''}${r.manual&&r.kw&&!GENERIC.test(r.kw)?`<span class="hint" style="grid-column:2 / span 2">Ricordo «${esc(r.kw)}» → ${esc(r.cat)}</span>`:r.auto?'<span class="hint" style="grid-column:2 / span 2">Sistemato come il movimento simile</span>':''}</div>`).join('')}</div>
-      <div class="btns" style="position:sticky;bottom:-20px;background:var(--bg);padding:12px 0"><button class="btn primary" id="impGo">Importa ${fresh.filter(r=>r.keep).length} movimenti</button></div>`:'<div class="card"><div class="empty"><b>Niente di nuovo</b>Tutti i movimenti del file sono già nell\'app.</div></div>'}`;
+    const nDa=fresh.filter(r=>r.keep&&r.cat==='DA CLASSIFICARE').length,nSus=fresh.filter(r=>r.sus).length,nNew=fresh.filter(r=>r.keep&&!r.same).length,nSame=fresh.filter(r=>r.keep&&r.same).length;
+    $('#sheetBody').innerHTML=`<p class="hint" style="margin-bottom:12px"><b style="color:var(--ink)">${fresh.length} nuovi</b> · ${dup.length} già presenti (saltati)${nDa?` · <span style="color:var(--warn)">${nDa} da classificare</span>`:''}${nSus?` · <span style="color:var(--warn)">${nSus} da controllare</span>`:''}. Controlla le categorie proposte dalle tue regole, poi conferma.</p>
+      ${fresh.length?`<div class="card">${fresh.map((r,i)=>`<div class="imp"><input type="checkbox" data-keep="${i}" ${r.keep?'checked':''} aria-label="Importa"><span class="d">${esc(cleanDesc(r.desc))}<br><span style="color:var(--ink3);font-size:12px">${esc(r.d.split('-').reverse().join('/'))}${r.pending?' · non ancora contabilizzato':''}</span></span><span class="num" style="${r.amt>0?'color:var(--good)':''}">${r.amt>0?'+':''}${E(r.amt)}</span>${r.sus?`<div class="sus">${r.sus.t?`<b>Già salvato:</b> ${esc(cleanDesc(r.sus.t.desc))}${r.sus.t.det?' ('+esc(r.sus.t.det.slice(0,40))+')':''} · ${esc(r.sus.t.d.split('-').reverse().join('/'))} · ${E(r.sus.t.amt)}<br>`:'<b>Sospetto.</b> '}${esc(r.sus.why)}</div>${r.sus.t?`<select data-same="${i}" aria-label="È lo stesso movimento?"><option value="1"${r.same?' selected':''}>È lo stesso: ne tengo uno</option><option value=""${r.same?'':' selected'}>Sono due movimenti diversi</option></select>`:''}`:''}<select data-cat="${i}">${catOptions(r.cat)}</select>${r.pot!==undefined?`<select data-pot-sel="${i}" style="grid-column:2 / span 2" aria-label="Salvadanaio">${potOptions(r.pot)}</select>`:''}${r.manual&&r.kw&&!GENERIC.test(r.kw)?`<span class="hint" style="grid-column:2 / span 2">Ricordo «${esc(r.kw)}» → ${esc(r.cat)}</span>`:r.auto?'<span class="hint" style="grid-column:2 / span 2">Sistemato come il movimento simile</span>':''}</div>`).join('')}</div>
+      <div class="btns" style="position:sticky;bottom:-20px;background:var(--bg);padding:12px 0"><button class="btn primary" id="impGo">${nNew||!nSame?`Importa ${nNew} movimenti`:'Conferma'}${nSame?` · ${nSame} uniti`:''}</button></div>`:'<div class="card"><div class="empty"><b>Niente di nuovo</b>Tutti i movimenti del file sono già nell\'app.</div></div>'}`;
     $$('[data-keep]').forEach(el=>el.onchange=()=>{fresh[+el.dataset.keep].keep=el.checked;draw()});
+    $$('[data-same]').forEach(el=>el.onchange=()=>{setSame(fresh[+el.dataset.same],!!el.value);draw()});
     $$('[data-pot-sel]').forEach(el=>el.onchange=()=>{const r=fresh[+el.dataset.potSel];r.pot=el.value;const pp=S.pots.items[r.pot];if(pp&&pp.cat) r.cat=pp.cat;draw()});
     $$('[data-cat]').forEach(el=>el.onchange=()=>{const r=fresh[+el.dataset.cat];r.cat=el.value;r.kw=defaultKeyword(r.desc,r.det);learned[norm(r.kw)]={k:r.kw,c:r.cat};
       for(const o of fresh){if(o!==r&&!o.manual&&r.kw&&keyHit(o.desc+' '+(o.det||''),r.kw)){o.cat=r.cat;o.auto=true}}r.manual=true;draw()});
     const go=$('#impGo'); if(go) go.onclick=async()=>{
       go.disabled=true;go.textContent='Importo…';
-      const byDoc={};for(const r of fresh.filter(r=>r.keep)){const id=uid()+Math.random().toString(36).slice(2,4);(byDoc[r.d.slice(0,7)]=byDoc[r.d.slice(0,7)]||{})[id]={d:r.d,desc:r.desc,det:r.det.slice(0,140),amt:r.amt,acct:r.acct,bank:r.bank,cat:r.cat,note:'',h:r.h,src:'intesa',...(r.pot?{pot:r.pot}:{})}}
+      const byDoc={};for(const r of fresh.filter(r=>r.keep&&!r.same)){const id=uid()+Math.random().toString(36).slice(2,4);(byDoc[r.d.slice(0,7)]=byDoc[r.d.slice(0,7)]||{})[id]={d:r.d,desc:r.desc,det:r.det.slice(0,140),amt:r.amt,acct:r.acct,bank:r.bank,cat:r.cat,note:'',h:r.h,src:'intesa',...(r.pot?{pot:r.pot}:{})}}
       try{for(const [doc,items] of Object.entries(byDoc)) await writeTx(doc,items);
+        for(const r of fresh.filter(r=>r.keep&&r.same)) await writeTx(r.sus.t.doc,{[r.sus.t.id]:mergePatch(r)});
         const rules=Object.values(learned).filter(x=>x.k&&x.k.length>=3&&!GENERIC.test(x.k));
         if(rules.length){const keys=new Set(rules.map(x=>norm(x.k)));await db.doc('cfg/rules').update({desc:rules.map(x=>({k:x.k,c:x.c,l:true})).concat(S.rules.desc.filter(r=>!keys.has(norm(r.k))))})}
         await db.doc('cfg/settings').update({lastImport:todayISO()});
-        const n=fresh.filter(r=>r.keep).length;const range=fresh.length?fresh[fresh.length-1].d+' → '+fresh[0].d:'';
+        const n=fresh.filter(r=>r.keep&&!r.same).length;const ds=fresh.map(r=>r.d).sort();const range=ds.length?ds[0]+' → '+ds[ds.length-1]:'';
         setTimeout(()=>importReport(n,dup.length,rules.length,range),50)}
       catch(e){console.error(e);go.disabled=false;go.textContent='Riprova';toast('Import non riuscito: riprova')}
     };
@@ -1086,7 +1139,7 @@ $('#view').addEventListener('click',e=>{
   const tx=e.target.closest('[data-tx]');if(tx){const [doc,id]=tx.dataset.tx.split('|');openTx(doc,id);return}
   if(e.target.closest('[data-more]')){S.showAllFixed=true;render();return}
   const fl=e.target.closest('[data-filter]');if(fl){S.movFilter=fl.dataset.filter;render();return}
-  if(e.target.closest('#btnImport')){pickFile();return}
+  if(e.target.closest('#btnImport')){openImport();return}
   if(e.target.closest('#btnAddTx')){openAddTx();return}
   const rc=e.target.closest('[data-rec]');if(rc){openRec(rc.dataset.rec);return}
   const pt=e.target.closest('[data-pot]');if(pt){openPot(pt.dataset.pot);return}
@@ -1154,6 +1207,7 @@ function useServer(){ // le modifiche in sospeso restano e vanno al server; il t
 async function moveToServer(){
   if(flushing) throw new Error('sto ancora salvando: riprova tra poco');
   await flush();if(cache.pending.length) throw new Error('ci sono modifiche non ancora salvate su GitHub');
+  await findBackend(); // un altro dispositivo può averli già spostati: allora ci si collega e basta, senza sovrascrivere
   if(onServer()) return 0;
   if(!serverEmpty) throw new Error('il server non è disponibile');
   flushing=true;
@@ -1259,7 +1313,7 @@ const _openSettings=openSettings;
 openSettings=function(){_openSettings();$('#sheetBody').insertAdjacentHTML('beforeend',renderSyncSettings());
   $('#ghSync').onclick=()=>{pull(true);flush();closeSheet()};
   if($('#ghMove')) $('#ghMove').onclick=async()=>{const b=$('#ghMove');b.disabled=true;b.textContent='Copio e confronto…';
-    try{const n=await moveToServer();closeSheet();await pull(true);toast(n+' file copiati e confrontati')}catch(e){console.error(e);b.disabled=false;b.textContent='Riprova a spostare i dati';toast('Non spostati: '+(e.message||errMsg(e)))}};
+    try{const n=await moveToServer();closeSheet();await pull(true);toast(n?n+' file copiati e confrontati':'I dati erano già sul server: collegato')}catch(e){console.error(e);b.disabled=false;b.textContent='Riprova a spostare i dati';toast('Non spostati: '+(e.message||errMsg(e)))}};
   if($('#ghOff')) $('#ghOff').onclick=()=>{const b=$('#ghOff');if(!b.dataset.armed){b.dataset.armed='1';b.textContent='Tocca di nuovo';return}if(cache.pending.length){toast('Ci sono modifiche non ancora salvate');return}localStorage.removeItem(GH_KEY);localStorage.removeItem(CACHE_KEY);gh=null;cache={files:{},pending:[]};closeSheet();render()}};
 if(gh&&cache.files['cfg.json']) publishState();
 render(); pull(true);
