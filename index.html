@@ -1154,6 +1154,7 @@ function useServer(){ // le modifiche in sospeso restano e vanno al server; il t
 async function moveToServer(){
   if(flushing) throw new Error('sto ancora salvando: riprova tra poco');
   await flush();if(cache.pending.length) throw new Error('ci sono modifiche non ancora salvate su GitHub');
+  await findBackend(); // un altro dispositivo può averli già spostati: allora ci si collega e basta, senza sovrascrivere
   if(onServer()) return 0;
   if(!serverEmpty) throw new Error('il server non è disponibile');
   flushing=true;
@@ -1259,7 +1260,7 @@ const _openSettings=openSettings;
 openSettings=function(){_openSettings();$('#sheetBody').insertAdjacentHTML('beforeend',renderSyncSettings());
   $('#ghSync').onclick=()=>{pull(true);flush();closeSheet()};
   if($('#ghMove')) $('#ghMove').onclick=async()=>{const b=$('#ghMove');b.disabled=true;b.textContent='Copio e confronto…';
-    try{const n=await moveToServer();closeSheet();await pull(true);toast(n+' file copiati e confrontati')}catch(e){console.error(e);b.disabled=false;b.textContent='Riprova a spostare i dati';toast('Non spostati: '+(e.message||errMsg(e)))}};
+    try{const n=await moveToServer();closeSheet();await pull(true);toast(n?n+' file copiati e confrontati':'I dati erano già sul server: collegato')}catch(e){console.error(e);b.disabled=false;b.textContent='Riprova a spostare i dati';toast('Non spostati: '+(e.message||errMsg(e)))}};
   if($('#ghOff')) $('#ghOff').onclick=()=>{const b=$('#ghOff');if(!b.dataset.armed){b.dataset.armed='1';b.textContent='Tocca di nuovo';return}if(cache.pending.length){toast('Ci sono modifiche non ancora salvate');return}localStorage.removeItem(GH_KEY);localStorage.removeItem(CACHE_KEY);gh=null;cache={files:{},pending:[]};closeSheet();render()}};
 if(gh&&cache.files['cfg.json']) publishState();
 render(); pull(true);
